@@ -1,3 +1,5 @@
+mod preview;
+use preview::{preview_error, preview_set, Preview};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -42,10 +44,13 @@ struct Devices {
     screens: Vec<Screen>,
     sources: Vec<Source>,
 }
+fn screens() -> Result<Vec<Screen>> {
+    serde_json::from_str(&read("hyprctl", &["monitors", "-j"])?).map_err(err)
+}
 #[tauri::command]
 fn devices() -> Result<Devices> {
     Ok(Devices {
-        screens: serde_json::from_str(&read("hyprctl", &["monitors", "-j"])?).map_err(err)?,
+        screens: screens()?,
         sources: serde_json::from_str(&read("pactl", &["-f", "json", "list", "sources"])?)
             .map_err(err)?,
     })
@@ -180,13 +185,8 @@ fn start(settings: Settings, state: tauri::State<Shared>) -> Result<()> {
     });
     Ok(())
 }
-fn launch(c: &mut Command, log: &Path) -> Result<Child> {
+fn tie_to_worker(c: &mut Command) {
     use std::os::unix::process::CommandExt;
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)
-        .map_err(err)?;
     // Linux ties the child to the spawning worker thread. Only use
     // async-signal-safe operations between fork and exec.
     let parent = std::process::id();
@@ -201,6 +201,15 @@ fn launch(c: &mut Command, log: &Path) -> Result<Child> {
             Ok(())
         });
     }
+}
+fn launch(c: &mut Command, log: &Path) -> Result<Child> {
+    use std::os::unix::process::CommandExt;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .map_err(err)?;
+    tie_to_worker(c);
     c.process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -361,7 +370,21 @@ fn record(p: Settings, rx: mpsc::Receiver<()>, shared: &Shared) -> Result<String
 fn main() {
     tauri::Builder::default()
         .manage(Shared::default())
+        .manage(std::sync::Arc::<Preview>::default())
+        .register_asynchronous_uri_scheme_protocol("preview", |ctx, req, responder| {
+            preview::respond(
+                ctx.app_handle()
+                    .state::<std::sync::Arc<Preview>>()
+                    .inner()
+                    .clone(),
+                req.uri().path(),
+                responder,
+            );
+        })
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<std::sync::Arc<Preview>>().cancel();
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.state::<Shared>().lock().unwrap().stop.is_some() {
                     api.prevent_close();
@@ -369,6 +392,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            preview_set,
+            preview_error,
             devices,
             select_region,
             start,
