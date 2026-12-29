@@ -1,0 +1,13 @@
+{
+  "name": "ricapture",
+  "private": true,
+  "scripts": {
+    "ui": "mkdir -p dist && cp ui/*.html ui/*.css dist && tsc --strict --target es2022 --outDir dist ui/main.ts",
+    "build": "pnpm ui && cargo build --manifest-path src-tauri/Cargo.toml",
+    "start": "pnpm build && src-tauri/target/debug/ricapture",
+    "test": "pnpm ui && cargo test --manifest-path src-tauri/Cargo.toml"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

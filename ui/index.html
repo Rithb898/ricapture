@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>RiCapture</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="main.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong><i></i>RiCapture</strong
+      ><button id="folder">Open folder ↗</button>
+    </header>
+    <main>
+      <section><span id="state">Ready</span><time>00:00:00</time></section>
+      <fieldset disabled>
+        <div class="row">
+          <label for="screen">Display</label
+          ><select id="screen"></select
+          ><button
+            id="refresh"
+            title="Refresh displays and audio devices"
+            aria-label="Refresh devices"
+          >
+            ↻
+          </button>
+        </div>
+        <div class="row">
+          <span>Area</span>
+          <div class="pair">
+            <button id="full">Full display</button
+            ><button id="region">Draw region</button>
+          </div>
+        </div>
+        <hr />
+        <div class="row">
+          <label for="speaker">Speakers</label
+          ><select id="speaker"></select>
+        </div>
+        <div class="row">
+          <label for="mic">Microphone</label
+          ><select id="mic"></select>
+        </div>
+        <hr />
+        <div class="row">
+          <label for="preset">Preset</label
+          ><select id="preset">
+            <option value="demo">Client demo · 1080p / 30 fps</option>
+            <option value="meeting">Meeting · 720p / 15 fps</option>
+            <option value="ai">AI feedback · 900p / 12 fps</option>
+          </select>
+        </div>
+      </fieldset>
+      <p role="status"></p>
+      <button id="record" disabled>Start recording</button>
+    </main>
+  </body>
+</html>
