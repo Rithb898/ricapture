@@ -203,6 +203,17 @@ pub fn preview_set(
             return;
         }
         let run = || {
+            if let Some(key) = screen.strip_prefix("window:") {
+                let (child, size) =
+                    window::launch_window(key, quality.profile().2 as u32, Path::new("/dev/null"))?;
+                let target = Target {
+                    screen,
+                    area: String::new(),
+                    offset: None,
+                    size,
+                };
+                return consume(child, size, target.dimensions(quality), &preview, id, true);
+            }
             let displays = screens()?;
             let output = displays
                 .iter()
@@ -243,13 +254,23 @@ fn stream(target: &Target, quality: Quality, preview: &Preview, id: u64) -> Resu
         return Ok(());
     }
     tie_to_worker(&mut cmd);
-    let mut child = cmd
+    let child = cmd
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("wf-recorder: {e}"))?;
+    consume(child, size, output, preview, id, false)
+}
+fn consume(
+    mut child: Child,
+    size: (i32, i32),
+    output: (i32, i32),
+    preview: &Preview,
+    id: u64,
+    window: bool,
+) -> Result<()> {
     let mut pipe = child.stdout.take().unwrap();
     // A larger Linux pipe reduces wakeups. Default capacity also works.
     unsafe {
@@ -276,6 +297,9 @@ fn stream(target: &Target, quality: Quality, preview: &Preview, id: u64) -> Resu
             }
             let n = pipe.read(&mut pixels[filled..]).map_err(err)?;
             if n == 0 {
+                if window {
+                    return Err("Window closed or resized. Select it again.".into());
+                }
                 return Err("Preview stopped. Check the display and wf-recorder.".into());
             }
             filled += n;

@@ -1,4 +1,5 @@
 mod preview;
+mod window;
 use preview::{preview_bounds, preview_set, preview_status, Preview};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -468,6 +469,14 @@ fn record(p: Settings, rx: mpsc::Receiver<()>, shared: &Shared) -> Result<String
     Ok(name)
 }
 fn main() {
+    let args: Vec<_> = std::env::args().collect();
+    if args.len() == 4 && args[1] == "--window-pipe" {
+        if let Err(e) = window::pipe(&args[2], args[3].parse().unwrap_or(30)) {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     tauri::Builder::default()
         .manage(Shared::default())
         .manage(std::sync::Arc::<Preview>::default())
@@ -493,6 +502,7 @@ fn main() {
             preview_status,
             preview_bounds,
             devices,
+            window::windows,
             select_region,
             start,
             stop,

@@ -167,3 +167,11 @@ int preview_draw(Renderer *r, const unsigned char *data, int fd, unsigned stride
     glBindTexture(GL_TEXTURE_2D, texture);
     return glGetError() == GL_NO_ERROR;
 }
+
+void swap_rb(unsigned char *p, size_t len) {
+    for (size_t i = 0; i < len; i += 4) {
+        unsigned char red = p[i];
+        p[i] = p[i + 2];
+        p[i + 2] = red;
+    }
+}
