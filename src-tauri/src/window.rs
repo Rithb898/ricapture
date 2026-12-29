@@ -193,6 +193,16 @@ pub async fn windows() -> Result<Vec<Source>> {
 // One isolated helper owns the Wayland connection. A single private copy
 // supplies constant-rate video even when the compositor waits for damage.
 pub fn pipe(id: &str, fps: u32) -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STOP: AtomicBool = AtomicBool::new(false);
+    extern "C" fn stop(_: i32) {
+        STOP.store(true, Ordering::Relaxed)
+    }
+    // GUI launchers may ignore SIGINT. Finish the current raw frame before EOF.
+    unsafe {
+        libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
+    }
+
     let (mut s, c, mut q) = connect()?;
     let h = q.handle();
     let window = s
@@ -246,7 +256,7 @@ pub fn pipe(id: &str, fps: u32) -> Result<()> {
             pending = Some(f);
             q.flush().map_err(err)?;
         }
-        while !s.ready && (first || Instant::now() < next) {
+        while !s.ready {
             if let Some(guard) = q.prepare_read() {
                 let mut fd = libc::pollfd {
                     fd: c.as_fd().as_raw_fd(),
@@ -260,6 +270,7 @@ pub fn pipe(id: &str, fps: u32) -> Result<()> {
                 };
                 // SAFETY: the connection remains live while polling its descriptor.
                 match unsafe { libc::poll(&mut fd, 1, timeout) } {
+                    -1 if STOP.load(Ordering::Relaxed) => return Ok(()),
                     -1 => return Err(err(std::io::Error::last_os_error())),
                     0 if first => return Err("Window capture timed out".into()),
                     0 => break,
@@ -291,8 +302,14 @@ pub fn pipe(id: &str, fps: u32) -> Result<()> {
             first = false;
             next = Instant::now();
         }
+        if STOP.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         thread::sleep(next.saturating_duration_since(Instant::now()));
         out.write_all(&pixels).map_err(err)?;
+        if STOP.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         next = (next + period).max(Instant::now());
     }
 }

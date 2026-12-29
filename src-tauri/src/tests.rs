@@ -62,20 +62,25 @@ fn synthetic_media() {
             &qp,
             "video.mkv",
         ]));
-        if n > 0 {
-            let mut c = Command::new("ffmpeg");
-            c.args(["-v", "error"]);
-            for freq in [440, 880].iter().take(n) {
-                audio_input(
-                    &mut c,
-                    "lavfi",
-                    &format!("sine=frequency={freq}:duration=1"),
-                );
-            }
-            mix(&mut c, n);
-            run(c.arg("audio.m4a"));
+        fs::write(dir.join("segments.txt"), "file 'video.mkv'\n").unwrap();
+        for (freq, name) in [(440, "system.pcm"), (880, "mic.pcm")].iter().take(n) {
+            run(Command::new("ffmpeg").args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=frequency={freq}:duration=1"),
+                "-ac",
+                "2",
+                "-ar",
+                "48000",
+                "-f",
+                "s16le",
+                name,
+            ]));
         }
-        mux(&dir, n > 0).unwrap();
+        recording::assemble(&dir, "h264", "128k").unwrap();
         let file = dir.join("result.mp4");
         let probe = read(
             "ffprobe",
@@ -177,27 +182,6 @@ fn worker_exit_interrupts_child() {
             .join()
             .unwrap();
     assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGINT));
-}
-
-#[test]
-fn pulse_inputs_use_only_demuxer_options() {
-    let mut cmd = Command::new("ffmpeg");
-    for name in ["test.monitor", "test_mic"] {
-        audio_input(&mut cmd, "pulse", name);
-    }
-    assert_eq!(
-        cmd.get_args().collect::<Vec<_>>(),
-        [
-            "-f",
-            "pulse",
-            "-i",
-            "test.monitor",
-            "-f",
-            "pulse",
-            "-i",
-            "test_mic"
-        ]
-    );
 }
 
 #[test]

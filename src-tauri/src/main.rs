@@ -1,4 +1,6 @@
 mod preview;
+mod recording;
+use recording::{record, Control};
 mod window;
 use preview::{preview_bounds, preview_set, preview_status, Preview};
 use serde::{Deserialize, Serialize};
@@ -80,6 +82,9 @@ struct Settings {
     speaker: String,
     mic: String,
     preset: String,
+    quality: String,
+    codec: String,
+    bitrate: String,
 }
 fn geometry(s: &Screen, r: &str) -> Result<(i32, i32, String)> {
     if s.scale != 1. || s.transform != 0 {
@@ -144,7 +149,9 @@ fn open_folder() -> Result<()> {
 }
 #[derive(Default)]
 struct State {
-    stop: Option<mpsc::Sender<()>>,
+    stop: Option<mpsc::Sender<Control>>,
+    elapsed: Duration,
+    muted: [bool; 2],
     since: Option<Instant>,
     message: String,
 }
@@ -154,14 +161,14 @@ fn status(state: tauri::State<Shared>) -> (bool, u64, String) {
     let s = state.lock().unwrap();
     (
         s.stop.is_some(),
-        s.since.map_or(0, |i| i.elapsed().as_secs()),
+        (s.elapsed + s.since.map_or(Duration::ZERO, |i| i.elapsed())).as_secs(),
         s.message.clone(),
     )
 }
 #[tauri::command]
 fn stop(state: tauri::State<Shared>) {
     if let Some(tx) = &state.lock().unwrap().stop {
-        let _ = tx.send(());
+        let _ = tx.send(Control::Stop);
     }
 }
 #[tauri::command]
@@ -172,6 +179,8 @@ fn start(settings: Settings, state: tauri::State<Shared>) -> Result<()> {
         return Err("Already recording".into());
     }
     let (tx, rx) = mpsc::channel();
+    s.elapsed = Duration::ZERO;
+    s.muted = [false; 2];
     s.stop = Some(tx);
     s.message = "Starting…".into();
     thread::spawn(move || {
@@ -193,6 +202,7 @@ fn tie_to_worker(c: &mut Command) {
     let parent = std::process::id();
     unsafe {
         c.pre_exec(move || {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT, 0, 0, 0) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -246,47 +256,6 @@ fn reap(children: &mut [Child]) -> bool {
     }
     ok
 }
-fn audio_input(c: &mut Command, format: &str, name: &str) {
-    c.args(["-f", format, "-i", name]);
-}
-fn mix(c: &mut Command, n: usize) {
-    if n == 2 {
-        c.args(["-filter_complex","[0:a]aresample=async=1000[a];[1:a]aresample=async=1000[b];[a][b]amix=inputs=2:duration=longest"]);
-    }
-    c.args(["-ac", "2", "-c:a", "aac", "-b:a", "128k"]);
-}
-fn mux(dir: &Path, audio: bool) -> Result<()> {
-    let mut c = Command::new("ffmpeg");
-    c.current_dir(dir)
-        .args(["-nostdin", "-v", "error", "-i", "video.mkv"]);
-    if audio {
-        c.args(["-i", "audio.m4a", "-map", "0:v", "-map", "1:a"]);
-    }
-    c.args(["-c", "copy", "-movflags", "+faststart", "result.mp4"]);
-    if !launch(&mut c, &dir.join("record.log"))?
-        .wait()
-        .map_err(err)?
-        .success()
-    {
-        return Err("MP4 assembly failed".into());
-    }
-    let tracks = read(
-        "ffprobe",
-        &[
-            "-v",
-            "error",
-            "-show_entries",
-            "stream=codec_name",
-            "-of",
-            "csv=p=0",
-            dir.join("result.mp4").to_str().ok_or("Invalid path")?,
-        ],
-    )?;
-    if !tracks.contains("h264") || (audio && !tracks.contains("aac")) {
-        return Err("Missing media track".into());
-    }
-    Ok(())
-}
 #[derive(Clone, Copy)]
 enum Stage {
     Audio,
@@ -332,141 +301,32 @@ fn failure_message(stage: Stage, log: &Path) -> String {
     format!("{message} See {folder}/record.log")
 }
 
-fn record(p: Settings, rx: mpsc::Receiver<()>, shared: &Shared) -> Result<String> {
-    let d = devices()?;
-    let screen = d
-        .screens
-        .iter()
-        .find(|s| s.name == p.screen)
-        .ok_or("Display disconnected")?;
-    let (w, h, region) = geometry(screen, &p.region)?;
-    let (fps, qp, filter) = profile(&p.preset, w, h)?;
-    let mut audio = Command::new("ffmpeg");
-    audio.args(["-nostdin", "-v", "warning"]);
-    let mut n = 0;
-    for (name, monitor) in [(&p.speaker, true), (&p.mic, false)] {
-        if name.is_empty() {
-            continue;
-        }
-        if name.ends_with(".monitor") != monitor || !d.sources.iter().any(|s| s.name == *name) {
-            return Err("Audio device unavailable. Refresh devices.".into());
-        }
-        audio_input(&mut audio, "pulse", name);
-        n += 1;
+#[tauri::command]
+fn pause(state: tauri::State<Shared>, paused: bool) -> Result<()> {
+    let mut s = state.lock().unwrap();
+    if s.message != if paused { "Recording" } else { "Paused" } {
+        return Err("Recording state changed".into());
     }
-    mix(&mut audio, n);
-    let base = folder()?;
-    let id = read("date", &["+RiCapture-%Y%m%d-%H%M%S-%N"])?;
-    let dir = base.join(format!("{id}.work"));
-    fs::create_dir(&dir).map_err(err)?;
-    let log = dir.join("record.log");
-    let mut video = Command::new("wf-recorder");
-    video.args([
-        "-o",
-        &p.screen,
-        "-D",
-        "-r",
-        &fps,
-        "-c",
-        "rawvideo",
-        "-x",
-        "bgr0",
-        "-m",
-        "nut",
-        "-y",
-        "-f",
-        "/dev/stdout",
-    ]);
-    if !region.is_empty() {
-        video.args(["-g", &region]);
+    s.stop
+        .as_ref()
+        .ok_or("Recording ended")?
+        .send(if paused {
+            Control::Pause
+        } else {
+            Control::Resume
+        })
+        .map_err(err)?;
+    s.message = if paused { "Pausing…" } else { "Resuming…" }.into();
+    Ok(())
+}
+#[tauri::command]
+fn mute(state: tauri::State<Shared>, mic: bool, muted: bool) -> Result<()> {
+    let mut s = state.lock().unwrap();
+    if s.stop.is_none() {
+        return Err("Recording ended".into());
     }
-    // This wf-recorder build cannot initialize hwupload. Pipe timestamped
-    // frames directly to FFmpeg so it owns the VA-API device and encoder.
-    let mut source = launch_io(&mut video, &log, Stdio::null(), Stdio::piped())?;
-    let pipe = source.stdout.take().unwrap();
-    let mut encoder = Command::new("ffmpeg");
-    encoder
-        .args([
-            "-nostdin",
-            "-v",
-            "error",
-            "-vaapi_device",
-            "/dev/dri/renderD128",
-            "-f",
-            "nut",
-            "-i",
-            "pipe:0",
-            "-vf",
-            &filter,
-            "-r",
-            &fps,
-            "-c:v",
-            "h264_vaapi",
-            "-qp",
-            &qp,
-            "-bf",
-            "0",
-        ])
-        .arg(dir.join("video.mkv"));
-    let mut children = vec![source];
-    let mut encoder = match launch_io(&mut encoder, &log, pipe.into(), Stdio::null()) {
-        Ok(c) => c,
-        Err(e) => {
-            finish(&mut children);
-            return Err(e);
-        }
-    };
-    if n > 0 {
-        match launch(audio.arg(dir.join("audio.m4a")), &log) {
-            Ok(c) => children.push(c),
-            Err(e) => {
-                finish(&mut children);
-                reap(std::slice::from_mut(&mut encoder));
-                return Err(e);
-            }
-        }
-    }
-    {
-        let mut s = shared.lock().unwrap();
-        s.since = Some(Instant::now());
-        s.message = "Recording".into();
-    }
-    let failure = loop {
-        // Identify the first failure before shutdown interrupts sibling processes.
-        if children
-            .get_mut(1)
-            .is_some_and(|audio| !matches!(audio.try_wait(), Ok(None)))
-        {
-            break Some(Stage::Audio);
-        }
-        if !matches!(children[0].try_wait(), Ok(None)) {
-            break Some(Stage::Display);
-        }
-        if !matches!(encoder.try_wait(), Ok(None)) {
-            break Some(Stage::Encoder);
-        }
-        if !matches!(
-            rx.recv_timeout(Duration::from_millis(200)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ) {
-            break None;
-        }
-    };
-    shared.lock().unwrap().message = "Saving…".into();
-    let stopped = finish(&mut children);
-    // Let FFmpeg drain the pipe and write its trailer on EOF.
-    let encoded = reap(std::slice::from_mut(&mut encoder));
-    if let Some(stage) = failure {
-        return Err(failure_message(stage, &log));
-    }
-    if !stopped || !encoded {
-        return Err(failure_message(Stage::Save, &log));
-    }
-    mux(&dir, n > 0).map_err(|e| format!("{e} · {id}.work"))?;
-    let name = format!("{id}.mp4");
-    fs::hard_link(dir.join("result.mp4"), base.join(&name)).map_err(err)?;
-    let _ = fs::remove_dir_all(dir);
-    Ok(name)
+    s.muted[mic as usize] = muted;
+    Ok(())
 }
 fn main() {
     let args: Vec<_> = std::env::args().collect();
@@ -506,6 +366,8 @@ fn main() {
             select_region,
             start,
             stop,
+            pause,
+            mute,
             status,
             open_folder
         ])

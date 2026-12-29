@@ -18,9 +18,21 @@ let area = "",
   running = false,
   busy = false,
   ready = false;
+const system = el("system") as HTMLInputElement,
+  windowsInput = select("windows"),
+  codec = select("codec"),
+  quality = select("quality"),
+  bitrate = select("bitrate");
+let windowMode = false,
+  paused = false;
+const selected = () =>
+  windowMode ? "window:" + windowsInput.value : screenInput.value;
 const settings = () => ({
-  screen: screenInput.value,
-  speaker: speaker.value,
+  screen: selected(),
+  speaker: system.checked ? speaker.value : "",
+  codec: codec.value,
+  quality: quality.value,
+  bitrate: bitrate.value,
   mic: mic.value,
   preset: preset.value,
   region: area,
@@ -34,21 +46,39 @@ function fail(e: unknown) {
 }
 function draw() {
   fields.disabled = busy || running || counting;
-  recordButton.disabled = busy || (!ready && !running);
+  const hasWindow = !!windowsInput.value;
+  recordButton.disabled =
+    busy || ((!ready || (windowMode && !hasWindow)) && !running);
+  el("displayRow").hidden = windowMode;
+  el("windowRow").hidden = !windowMode;
+  speaker.hidden = !system.checked;
+  el("outputLabel").hidden = !system.checked;
+  el("systemHint").hidden = !windowMode || !system.checked;
+  el("bitrateRow").hidden = !system.checked && !mic.value;
+  quality.options[0].textContent =
+    "Preset · QP " +
+    ({ demo: 19, meeting: 28, ai: 24 } as Record<string, number>)[preset.value];
+  el("mix").hidden = !running || (!system.checked && !mic.value);
+  btn("systemMute").hidden = !system.checked;
+  btn("micMute").hidden = !mic.value;
+  btn("pause").hidden = !running;
+  btn("pause").disabled = busy;
+  btn("pause").textContent = paused ? "Resume" : "Pause";
+  document.body.classList.toggle("paused", paused && running);
   document.body.classList.toggle("live", running || counting);
   recordButton.textContent = running
     ? "Stop and save"
     : counting
       ? "Cancel countdown"
       : "Start recording";
-  btn("region").textContent = area ? "Redraw region" : "Draw region";
+  for (const id of ["full", "region", "window"]) {
+    const active = id === (windowMode ? "window" : area ? "region" : "full");
+    btn(id).classList.toggle("active", active);
+    btn(id).setAttribute("aria-pressed", String(active));
+  }
   btn("region").title = area
-    ? "Selected region: " + area
+    ? "Redraw " + area
     : "Draw a region on the selected display";
-  btn("region").classList.toggle("active", !!area);
-  btn("full").classList.toggle("active", !area);
-  btn("full").setAttribute("aria-pressed", String(!area));
-  btn("region").setAttribute("aria-pressed", String(!!area));
   const dimensions = area
     ? area.split(" ")[1].replace("x", " × ")
     : screenInput.selectedOptions[0]?.dataset.size || "";
@@ -57,14 +87,30 @@ function draw() {
     ? (area ? "Region" : "Full display") + " · " + dimensions
     : "";
   el("selection").textContent = screenInput.value + "  " + dimensions;
-  el("format").textContent = "H.264 · MP4";
+  if (windowMode) {
+    el("source").textContent = hasWindow
+      ? windowsInput.selectedOptions[0].text
+      : "Choose a window";
+    el("size").textContent = "Application window only";
+    el("selection").textContent = el("source").textContent;
+  }
+  el("format").textContent =
+    (codec.value === "hevc" ? "HEVC" : "H.264") + " · MP4";
   if (!running && !counting) {
     el("state").textContent = "Ready";
     timer.textContent = "00:00:00";
   }
 }
 function save() {
-  localStorage.setItem("choices", JSON.stringify(settings()));
+  localStorage.setItem(
+    "choices",
+    JSON.stringify({
+      ...settings(),
+      screen: screenInput.value,
+      windowMode,
+      output: speaker.value,
+    }),
+  );
   draw();
   message("MP4   ·   ~/Videos/RiCapture");
 }
@@ -91,7 +137,9 @@ async function refresh() {
     let missing = false;
     for (const input of [speaker, mic]) {
       input.replaceChildren(
-        new Option("Off", ""),
+        input === speaker
+          ? new Option("Default output", "default")
+          : new Option("Off", ""),
         ...d.sources
           .filter((s) => s.name.endsWith(".monitor") === (input === speaker))
           .map(
@@ -100,18 +148,39 @@ async function refresh() {
           ),
       );
     }
-    for (const input of [speaker, mic, screenInput, preset]) {
+    system.checked = !!prev.speaker;
+    if (!prev.speaker && prev.output) prev.speaker = prev.output;
+    for (const input of [
+      speaker,
+      mic,
+      screenInput,
+      preset,
+      codec,
+      quality,
+      bitrate,
+    ]) {
       if (prev[input.id]) {
         if (Array.from(input.options).some((o) => o.value === prev[input.id]))
           input.value = prev[input.id];
-        else missing = true;
+        else {
+          missing = true;
+          if (input === speaker) system.checked = false;
+        }
       }
     }
+    if (prev.screen && screenInput.value !== prev.screen && !prev.windowMode) {
+      screenInput.add(new Option("Choose a display…", ""), 0);
+      screenInput.value = "";
+    }
     area = prev.screen === screenInput.value ? prev.region || "" : "";
-    ready = !!screenInput.value;
+    ready = !!screenInput.value || !!prev.windowMode;
+    windowMode = !!prev.windowMode;
+    if (windowMode) await loadWindows();
     message(
       !ready
-        ? "No active displays"
+        ? d.screens.length
+          ? "Display disconnected. Select a display."
+          : "No active displays"
         : missing
           ? "Device disconnected. Check your selections."
           : "MP4   ·   ~/Videos/RiCapture",
@@ -126,15 +195,43 @@ async function refresh() {
   }
 }
 fields.onchange = (e) => {
-  if (e.target === screenInput) {
+  if (e.target === screenInput || e.target === windowsInput) {
     area = "";
+    ready = windowMode || !!screenInput.value;
     syncPreview();
   }
   save();
 };
 btn("refresh").onclick = refresh;
 btn("folder").onclick = () => invoke("open_folder").catch(fail);
+async function loadWindows() {
+  const old = windowsInput.value;
+  windowsInput.replaceChildren(new Option("Choose a window…", ""));
+  const items = await invoke<Devices["sources"]>("windows");
+  for (const { name, description } of items)
+    windowsInput.add(new Option(description || "Untitled window", name));
+  if (items.some((item) => item.name === old)) windowsInput.value = old;
+}
+btn("window").onclick = async () => {
+  pausePreview();
+  windowMode = true;
+  ready = true;
+  area = "";
+  busy = true;
+  save();
+  try {
+    await loadWindows();
+  } catch (e) {
+    fail(e);
+  } finally {
+    busy = false;
+    draw();
+    resumePreview();
+  }
+};
 btn("full").onclick = () => {
+  windowMode = false;
+  ready = !!screenInput.value;
   area = "";
   syncPreview();
   save();
@@ -145,6 +242,7 @@ btn("region").onclick = async () => {
   draw();
   try {
     area = await invoke<string>("select_region", { screen: screenInput.value });
+    windowMode = false;
     save();
   } catch (e) {
     fail(e);
@@ -154,22 +252,54 @@ btn("region").onclick = async () => {
     resumePreview();
   }
 };
+for (const id of ["micMute", "systemMute"]) {
+  const button = btn(id);
+  button.onclick = async () => {
+    const muted = button.getAttribute("aria-pressed") !== "true";
+    button.disabled = true;
+    try {
+      await invoke("mute", { mic: id === "micMute", muted });
+      button.setAttribute("aria-pressed", String(muted));
+      button.textContent =
+        (muted ? "Unmute " : "Mute ") + (id === "micMute" ? "mic" : "system");
+    } catch (e) {
+      fail(e);
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+btn("pause").onclick = async () => {
+  btn("pause").disabled = true;
+  try {
+    await invoke("pause", { paused: !paused });
+  } catch (e) {
+    fail(e);
+    btn("pause").disabled = false;
+  }
+};
 let interval = 0;
 async function poll() {
   try {
     const [active, seconds, label] =
       await invoke<[boolean, number, string]>("status");
-    const blocked = active && label !== "Recording";
+    const blocked = active && label !== "Recording" && label !== "Paused";
+    const wasPaused = paused;
+    paused = label === "Paused";
     const changed = running !== active || busy !== blocked;
     running = active;
     busy = blocked;
-    if (changed || !active) draw();
+    if (changed || !active || wasPaused !== paused) draw();
     if (active) {
       if (el("state").textContent !== label) el("state").textContent = label;
       timer.textContent = [seconds / 3600, (seconds / 60) % 60, seconds % 60]
         .map((n) => String(Math.floor(n)).padStart(2, "0"))
         .join(":");
-      message("Stop and save before closing RiCapture.");
+      message(
+        paused
+          ? "Paused · Resume or save now."
+          : "Stop and save before closing RiCapture.",
+      );
       window.setTimeout(poll, 400);
     } else {
       message(label, label.startsWith("Error"));
@@ -199,6 +329,10 @@ recordButton.onclick = async () => {
     return;
   }
   save();
+  for (const id of ["micMute", "systemMute"]) {
+    btn(id).setAttribute("aria-pressed", "false");
+    btn(id).textContent = id === "micMute" ? "Mute mic" : "Mute system";
+  }
   counting = true;
   draw();
   let n = 3;
@@ -265,12 +399,18 @@ window.addEventListener("resize", () => {
 let paintedSource = "";
 function syncPreview() {
   const current = ++generation;
-  const active = enabled && ready && !document.hidden && !suspended && visible;
+  const active =
+    enabled &&
+    ready &&
+    (!windowMode || !!windowsInput.value) &&
+    !document.hidden &&
+    !suspended &&
+    visible;
   toggle.setAttribute("aria-pressed", String(enabled));
   toggle.classList.toggle("active", enabled);
   toggle.textContent = enabled ? "Hide preview" : "Show preview";
-  toggle.disabled = !ready && !enabled;
-  const source = screenInput.value + " · " + (area || "Full display");
+  toggle.disabled = (!ready || (windowMode && !windowsInput.value)) && !enabled;
+  const source = selected() + " · " + (area || "Full display");
   if (!active || source !== paintedSource) {
     paintedSource = "";
     view.classList.remove("has-frame");
@@ -292,7 +432,7 @@ function syncPreview() {
   };
   if (active) void positionPreview();
   invoke<number>("preview_set", {
-    screen: active ? screenInput.value : "",
+    screen: active ? selected() : "",
     region: area,
     quality: mode.value,
   })
@@ -315,7 +455,11 @@ function syncPreview() {
             signal.textContent = "Live preview";
             signal.title =
               source +
-              (direct ? " · DMA-BUF / OpenGL" : " · wf-recorder / OpenGL");
+              (windowMode
+                ? " · Window / OpenGL"
+                : direct
+                  ? " · DMA-BUF / OpenGL"
+                  : " · wf-recorder / OpenGL");
           }
           window.setTimeout(check, painted ? 500 : 100);
         } catch (e) {
