@@ -1,0 +1,29 @@
+{
+    "productName": "RiCapture",
+    "version": "0.1.0",
+    "identifier": "local.ri.capture",
+    "build": {
+        "frontendDist": "../dist"
+    },
+    "app": {
+        "withGlobalTauri": true,
+        "windows": [
+            {
+                "title": "RiCapture",
+                "width": 490,
+                "height": 565,
+                "minWidth": 450,
+                "minHeight": 540
+            }
+        ],
+        "security": {
+            "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost"
+        }
+    },
+    "bundle": {
+        "active": false,
+        "icon": [
+            "icons/icon.png"
+        ]
+    }
+}
