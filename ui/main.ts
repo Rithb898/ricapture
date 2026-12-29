@@ -26,7 +26,7 @@ const settings = () => ({
   region: area,
 });
 function message(text: string, error = false) {
-  note.textContent = text;
+  if (note.textContent !== text) note.textContent = text;
   note.classList.toggle("error", error);
 }
 function fail(e: unknown) {
@@ -41,12 +41,23 @@ function draw() {
     : counting
       ? "Cancel countdown"
       : "Start recording";
-  btn("region").textContent = area
-    ? area.split(" ")[1] + " · Redraw"
-    : "Draw region";
-  btn("region").title = area;
+  btn("region").textContent = area ? "Redraw region" : "Draw region";
+  btn("region").title = area
+    ? "Selected region: " + area
+    : "Draw a region on the selected display";
   btn("region").classList.toggle("active", !!area);
   btn("full").classList.toggle("active", !area);
+  btn("full").setAttribute("aria-pressed", String(!area));
+  btn("region").setAttribute("aria-pressed", String(!!area));
+  const dimensions = area
+    ? area.split(" ")[1].replace("x", " × ")
+    : screenInput.selectedOptions[0]?.dataset.size || "";
+  el("source").textContent = screenInput.value || "Choose a display";
+  el("size").textContent = screenInput.value
+    ? (area ? "Region" : "Full display") + " · " + dimensions
+    : "";
+  el("selection").textContent = screenInput.value + "  " + dimensions;
+  el("format").textContent = "H.264 · MP4";
   if (!running && !counting) {
     el("state").textContent = "Ready";
     timer.textContent = "00:00:00";
@@ -70,10 +81,12 @@ async function refresh() {
     const prev = JSON.parse(localStorage.getItem("choices") || "{}");
     const d = await invoke<Devices>("devices");
     screenInput.replaceChildren(
-      ...d.screens.map(
-        (s) =>
-          new Option(s.name + "  ·  " + s.width + " × " + s.height, s.name),
-      ),
+      ...d.screens.map(({ name, width, height }) => {
+        const size = width + " × " + height;
+        const option = new Option(name + " · " + size, name);
+        option.dataset.size = size;
+        return option;
+      }),
     );
     let missing = false;
     for (const input of [speaker, mic]) {
@@ -146,11 +159,13 @@ async function poll() {
   try {
     const [active, seconds, label] =
       await invoke<[boolean, number, string]>("status");
+    const blocked = active && label !== "Recording";
+    const changed = running !== active || busy !== blocked;
     running = active;
-    busy = active && label !== "Recording";
-    draw();
+    busy = blocked;
+    if (changed || !active) draw();
     if (active) {
-      el("state").textContent = label;
+      if (el("state").textContent !== label) el("state").textContent = label;
       timer.textContent = [seconds / 3600, (seconds / 60) % 60, seconds % 60]
         .map((n) => String(Math.floor(n)).padStart(2, "0"))
         .join(":");
@@ -240,6 +255,7 @@ function syncPreview() {
   toggle.setAttribute("aria-pressed", String(enabled));
   toggle.classList.toggle("active", enabled);
   toggle.textContent = enabled ? "Hide preview" : "Show preview";
+  toggle.disabled = !ready && !enabled;
   const source = screenInput.value + " · " + (area || "Full display");
   if (!active || source !== paintedSource) {
     surface.hidden = true;
@@ -248,12 +264,13 @@ function syncPreview() {
     view.classList.remove("has-frame");
   }
   signal.className = "";
+  signal.title = "";
   signal.textContent = !enabled
     ? "Preview off"
     : active
       ? "Connecting…"
       : "Preview paused";
-  document.body.classList.toggle("previewing", enabled);
+
   const error = (reason: unknown) => {
     if (current !== generation) return;
     enabled = false;
@@ -295,7 +312,8 @@ function syncPreview() {
             surface.hidden = false;
             view.classList.add("has-frame");
             signal.className = "connected";
-            signal.textContent = "Live · " + source;
+            signal.textContent = "Live preview";
+            signal.title = source;
           }
           void next();
         });

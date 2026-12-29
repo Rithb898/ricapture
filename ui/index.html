@@ -8,55 +8,100 @@
   </head>
   <body>
     <header>
-      <strong><i></i>RiCapture</strong
-      ><button id="folder">Open folder ↗</button>
+      <strong><i></i>RiCapture</strong>
+      <section aria-label="Recording status">
+        <span id="state" role="status">Ready</span><time>00:00:00</time>
+      </section>
+      <button
+        id="folder"
+        title="Open recordings folder"
+        aria-label="Open recordings folder"
+      >
+        <svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11zM3 11h18" /></svg
+        ><span>Open folder</span>
+      </button>
     </header>
     <main>
-      <aside>
+      <aside aria-label="Preview">
         <div class="toolbar">
-          <button id="preview" aria-pressed="false">Preview</button>
+          <div id="signal" role="status">Preview off</div>
           <select id="mode" aria-label="Preview speed">
             <option value="smooth">Smooth · 15 fps</option>
             <option value="economy">Economy · 6 fps</option>
           </select>
+          <button id="preview" aria-pressed="false">Show preview</button>
         </div>
-        <div id="view"></div>
-        <div id="signal" role="status">Preview off</div>
+        <div id="view">
+          <div id="standby">
+            <svg viewBox="0 0 80 64">
+              <rect x="10" y="8" width="60" height="40" rx="5" />
+              <path
+                d="M40 48v8m-12 0h24M19 23v-7h8m26 0h8v7M19 33v7h8m26 0h8v-7"
+              />
+              <circle cx="40" cy="28" r="6" />
+            </svg>
+            <b id="source">Choose a display</b>
+            <span id="size"></span>
+          </div>
+        </div>
+        <div class="caption">
+          <span id="selection"></span><span id="format"></span>
+        </div>
       </aside>
       <div class="controls">
-        <section><span id="state">Ready</span><time>00:00:00</time></section>
         <fieldset disabled>
-          <div class="row">
-            <label for="screen">Display</label
-            ><select id="screen"></select
-            ><button
-              id="refresh"
-              title="Refresh displays and audio devices"
-              aria-label="Refresh devices"
-            >
-              ↻
-            </button>
-          </div>
-          <div class="row">
-            <span>Area</span>
-            <div class="pair">
-              <button id="full">Full display</button
-              ><button id="region">Draw region</button>
+          <div class="group">
+            <h2>
+              <svg viewBox="0 0 24 24">
+                <rect x="2" y="4" width="20" height="14" rx="2" />
+                <path d="M12 18v3m-5 0h10" /></svg
+              >Capture
+              <button
+                id="refresh"
+                title="Refresh displays and audio devices"
+                aria-label="Refresh displays and audio devices"
+              >
+                <svg viewBox="0 0 24 24">
+                  <path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6" />
+                </svg>
+              </button>
+            </h2>
+            <div class="row">
+              <label for="screen">Display</label
+              ><select id="screen"></select>
+            </div>
+            <div class="row">
+              <span id="area-label">Area</span>
+              <div role="group" aria-labelledby="area-label" class="pair">
+                <button id="full">Full display</button
+                ><button id="region">Draw region</button>
+              </div>
             </div>
           </div>
-          <hr />
-          <div class="row">
-            <label for="speaker">Speakers</label
-            ><select id="speaker"></select>
+          <div class="group">
+            <h2>
+              <svg viewBox="0 0 24 24">
+                <path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4" /></svg
+              >Audio
+            </h2>
+            <div class="row">
+              <label for="speaker">Speakers</label
+              ><select id="speaker"></select>
+            </div>
+            <div class="row">
+              <label for="mic">Microphone</label
+              ><select id="mic"></select>
+            </div>
           </div>
-          <div class="row">
-            <label for="mic">Microphone</label
-            ><select id="mic"></select>
-          </div>
-          <hr />
-          <div class="row">
-            <label for="preset">Preset</label
-            ><select id="preset">
+          <div class="group">
+            <h2>
+              <svg viewBox="0 0 24 24">
+                <path d="M3 7h4m5 0h9M3 17h9m5 0h4" />
+                <circle cx="9.5" cy="7" r="2.5" />
+                <circle cx="14.5" cy="17" r="2.5" /></svg
+              ><label for="preset">Recording preset</label>
+            </h2>
+            <select id="preset">
               <option value="demo">Client demo · 1080p / 30 fps</option>
               <option value="meeting">Meeting · 720p / 15 fps</option>
               <option value="ai">AI feedback · 900p / 12 fps</option>
