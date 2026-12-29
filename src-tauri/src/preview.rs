@@ -1,4 +1,4 @@
-// Each request pulls one frame. No producer runs between image loads.
+// WebKit pulls one image at a time. Smooth mode drains MJPEG between requests.
 use super::*;
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -284,4 +284,89 @@ fn read_images(
         }
     }
     Err("Preview timed out".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn args(c: Command) -> Vec<String> {
+        c.get_args()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect()
+    }
+    #[test]
+    fn modes_share_the_normalized_selection() {
+        let output = Screen {
+            name: "TEST-1".into(),
+            width: 1920,
+            height: 1080,
+            x: -1920,
+            y: 0,
+            scale: 1.,
+            transform: 0,
+        };
+        let full = Target::new(&output, "").unwrap();
+        assert_eq!(full.scale, 1. / 3.);
+        assert!(args(full.smooth())
+            .iter()
+            .any(|a| a.contains("fps=15,scale=640:360")));
+        assert!(args(full.command())
+            .windows(2)
+            .any(|a| a == ["-o", "TEST-1"]));
+        let crop = Target::new(&output, "-1800,50 801x601").unwrap();
+        for cmd in [crop.smooth(), crop.command()] {
+            let opts = args(cmd);
+            assert!(opts.windows(2).any(|a| a == ["-g", "-1800,50 800x600"]));
+            assert!(!opts.iter().any(|a| a == "-a" || a.contains("audio")));
+        }
+        assert!(args(crop.smooth())
+            .iter()
+            .any(|a| a.contains("scale=480:360")));
+    }
+    #[test]
+    fn parse_multiple_frames_across_pipe_reads() {
+        use std::io::Write;
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let writer = thread::spawn(move || {
+            input.write_all(&[0, 255, 216]).unwrap();
+            input.write_all(&[7; 42000]).unwrap();
+            input.write_all(&[255, 217, 255, 216, 9, 255, 217]).unwrap();
+        });
+        let mut frames = vec![];
+        read_images(
+            child.stdout.take().unwrap(),
+            || true,
+            |bytes| {
+                frames.push(bytes);
+                frames.len() < 2
+            },
+        )
+        .unwrap();
+        writer.join().unwrap();
+        child.wait().unwrap();
+        assert_eq!(frames[0].len(), 42004);
+        assert_eq!(frames[1], [255, 216, 9, 255, 217]);
+    }
+    #[test]
+    fn reject_oversized_and_truncated_streams() {
+        for n in [8, MAX_BYTES + 1] {
+            let mut child = Command::new("head")
+                .args(["-c", &n.to_string(), "/dev/zero"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let result = read_images(
+                child.stdout.take().unwrap(),
+                || true,
+                |_| panic!("invalid frame"),
+            );
+            assert!(result.is_err());
+            child.wait().unwrap();
+        }
+    }
 }
