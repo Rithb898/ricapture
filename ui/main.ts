@@ -301,8 +301,8 @@ function syncPreview() {
       async function check() {
         if (current !== generation) return;
         try {
-          const [session, painted, reason] =
-            await invoke<[number, number, string]>("preview_status");
+          const [session, painted, reason, direct] =
+            await invoke<[number, number, string, boolean]>("preview_status");
           if (current !== generation || session !== id) return;
           if (reason) {
             error(reason);
@@ -313,7 +313,9 @@ function syncPreview() {
             view.classList.add("has-frame");
             signal.className = "connected";
             signal.textContent = "Live preview";
-            signal.title = source;
+            signal.title =
+              source +
+              (direct ? " · DMA-BUF / OpenGL" : " · wf-recorder / OpenGL");
           }
           window.setTimeout(check, painted ? 500 : 100);
         } catch (e) {

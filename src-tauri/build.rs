@@ -4,5 +4,6 @@ fn main() {
         .file("src/render.c")
         .compile("preview_render");
     println!("cargo:rustc-link-lib=epoxy");
+    println!("cargo:rustc-link-lib=gbm");
     tauri_build::build()
 }

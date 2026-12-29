@@ -1,3 +1,4 @@
+mod direct;
 use super::*;
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -25,6 +26,7 @@ impl Quality {
 struct Target {
     screen: String,
     area: String,
+    offset: Option<(i32, i32)>,
     size: (i32, i32),
 }
 impl Target {
@@ -33,7 +35,17 @@ impl Target {
         if w <= 0 || h <= 0 {
             return Err("Invalid display size".into());
         }
+        let offset = area
+            .split_once(' ')
+            .and_then(|(xy, _)| xy.split_once(','))
+            .map(|(x, y)| {
+                (
+                    x.parse::<i32>().unwrap() - screen.x,
+                    y.parse::<i32>().unwrap() - screen.y,
+                )
+            });
         Ok(Self {
+            offset,
             screen: screen.name.clone(),
             area,
             size: (w, h),
@@ -86,6 +98,7 @@ pub struct Bounds {
 
 struct Frame {
     pixels: Vec<u8>,
+    dma: Option<Arc<direct::Buffer>>,
     output: (i32, i32),
     size: (i32, i32),
     id: u64,
@@ -98,6 +111,8 @@ struct Session {
     spare: Vec<u8>,
     bounds: Bounds,
     error: String,
+    import_failed: bool,
+    direct: bool,
     painted: u64,
     source_revision: u64,
 }
@@ -105,6 +120,8 @@ impl Session {
     fn select(&mut self, source: Option<(String, String)>) -> u64 {
         self.id += 1;
         self.painted = 0;
+        self.import_failed = false;
+        self.direct = false;
         self.error.clear();
         self.latest = None;
         // A quality switch keeps the last texture on screen. Changing the
@@ -192,7 +209,13 @@ pub fn preview_set(
                 .find(|s| s.name == screen)
                 .ok_or("Display disconnected")?;
             let target = Target::new(output, &region)?;
-            stream(&target, quality, &preview, id)
+            if let Err(reason) = direct::run(&target, quality, &preview, id) {
+                if preview.valid(id) {
+                    eprintln!("Native preview unavailable ({reason}), using wf-recorder");
+                    return stream(&target, quality, &preview, id);
+                }
+            }
+            Ok(())
         };
         if let Err(e) = run() {
             preview.fail(id, e)
@@ -207,9 +230,9 @@ pub fn preview_bounds(state: tauri::State<Arc<Preview>>, bounds: Bounds) {
     state.notify();
 }
 #[tauri::command]
-pub fn preview_status(state: tauri::State<Arc<Preview>>) -> (u64, u64, String) {
+pub fn preview_status(state: tauri::State<Arc<Preview>>) -> (u64, u64, String, bool) {
     let s = state.session.lock().unwrap();
-    (s.id, s.painted, s.error.clone())
+    (s.id, s.painted, s.error.clone(), s.direct)
 }
 
 fn stream(target: &Target, quality: Quality, preview: &Preview, id: u64) -> Result<()> {
@@ -259,6 +282,7 @@ fn stream(target: &Target, quality: Quality, preview: &Preview, id: u64) -> Resu
             if filled == pixels.len() {
                 let frame = Frame {
                     pixels,
+                    dma: None,
                     size,
                     id,
                     output,
@@ -298,6 +322,9 @@ extern "C" {
     fn preview_draw(
         r: *mut Renderer,
         data: *const u8,
+        fd: i32,
+        stride: u32,
+        format: u32,
         w: i32,
         h: i32,
         tw: i32,
@@ -336,32 +363,78 @@ pub fn install(window: tauri::WebviewWindow, state: Arc<Preview>) -> tauri::Resu
         }
     });
     let paint = state.clone();
+    // Damage-driven capture may have no new frame during a window resize.
+    // Redraw from the private GL texture only for the same source.
+    let retained = std::cell::Cell::new(None::<(u64, i32, i32, i32, i32)>);
     area.connect_render(move |widget, _| {
-        let frame = paint.session.lock().unwrap().latest.take();
+        let (frame, revision) = {
+            let mut s = paint.session.lock().unwrap();
+            (s.latest.take(), s.source_revision)
+        };
+        let scale = widget.scale_factor();
+        let vw = widget.allocated_width() * scale;
+        let vh = widget.allocated_height() * scale;
+        if vw <= 0 || vh <= 0 {
+            return glib::Propagation::Stop;
+        }
+
         if let Some(frame) = frame {
             let (w, h) = frame.size;
-            let scale = widget.scale_factor();
-            // A complete BGR0 frame remains borrowed for the synchronous upload.
-            assert_eq!(frame.pixels.len(), (w * h * 4) as usize);
+            // The EGL import or BGR0 upload completes before releasing this frame.
+            let (fd, stride, format) = if let Some(b) = &frame.dma {
+                (b.fd.as_raw_fd(), b.stride, b.format)
+            } else {
+                assert_eq!(frame.pixels.len(), (w * h * 4) as usize);
+                (-1, 0, 0)
+            };
             let ok = unsafe {
                 preview_draw(
                     &mut *renderer.borrow_mut(),
                     frame.pixels.as_ptr(),
+                    fd,
+                    stride,
+                    format,
                     w,
                     h,
                     frame.output.0,
                     frame.output.1,
-                    widget.allocated_width() * scale,
-                    widget.allocated_height() * scale,
+                    vw,
+                    vh,
                 )
             };
-            if ok == 0 {
+            if ok == 0 && frame.dma.is_some() {
+                let mut session = paint.session.lock().unwrap();
+                if session.id == frame.id {
+                    session.import_failed = true;
+                }
+            } else if ok == 0 {
                 paint.fail(frame.id, "OpenGL preview unavailable".into());
             } else {
                 let mut s = paint.session.lock().unwrap();
                 if s.id == frame.id {
+                    retained.set(Some((revision, w, h, frame.output.0, frame.output.1)));
+                    s.direct = frame.dma.is_some();
                     s.painted += 1;
                     s.spare = frame.pixels;
+                }
+            }
+        } else if let Some((old, w, h, tw, th)) = retained.get() {
+            if old == revision && renderer.borrow().raw.texture != 0 {
+                // Null selects a redraw without reading CPU memory.
+                unsafe {
+                    preview_draw(
+                        &mut *renderer.borrow_mut(),
+                        std::ptr::null(),
+                        -1,
+                        0,
+                        0,
+                        w,
+                        h,
+                        tw,
+                        th,
+                        vw,
+                        vh,
+                    );
                 }
             }
         }
@@ -387,7 +460,11 @@ pub fn install(window: tauri::WebviewWindow, state: Arc<Preview>) -> tauri::Resu
             if (switched || !active || b.width <= 0 || b.height <= 0) && area.is_visible() {
                 area.hide();
             }
-            if active && new && b.width > 0 && b.height > 0 {
+            if active
+                && (new || (area.is_visible() && b != previous))
+                && b.width > 0
+                && b.height > 0
+            {
                 if b != previous {
                     area.set_margin_start(b.x);
                     area.set_margin_top(b.y);
@@ -426,6 +503,8 @@ mod tests {
     fn quality_caps_preserve_aspect_and_small_regions() {
         let full = Target::new(&screen(), "").unwrap();
         let crop = Target::new(&screen(), "-1800,50 801x601").unwrap();
+        assert_eq!(crop.offset, Some((120, 50)));
+        assert_eq!(full.offset, None);
         for (q, w, h, fps) in [
             (Quality::High, 1920, 1080, 30),
             (Quality::Balanced, 1280, 720, 30),
@@ -467,6 +546,7 @@ mod tests {
             size: (1, 1),
             output: (1, 1),
             pixels: vec![value; 4],
+            dma: None,
         }
     }
     #[test]
