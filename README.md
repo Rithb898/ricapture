@@ -6,9 +6,8 @@ A local desktop recorder for Hyprland and Intel graphics. A small Tauri 2 window
 
 Use a Hyprland session with these dependencies available.
 
-- Rust and Cargo, Node.js and pnpm, a C toolchain, pkg-config, GTK 3, WebKitGTK 4.1 and the Tauri 2 Linux development dependencies
-- wf-recorder 0.6.0 with Wayland screencopy, rawvideo/NUT and MJPEG output, hyprctl, slurp, GNU date and xdg-open on PATH
-- grim with JPEG support for Economy preview
+- Rust and Cargo, Node.js and pnpm, a C toolchain, pkg-config, GTK 3, libepoxy, GBM, EGL, desktop OpenGL 3.2, WebKitGTK 4.1 and the Tauri 2 Linux development dependencies
+- wf-recorder 0.6.0 with Wayland screencopy, rawvideo and NUT output, hyprctl, slurp, GNU date and xdg-open on PATH
 - Intel iHD VA-API with H.264 encoding on the first render node (`/dev/dri/renderD128`)
 - PipeWire with PulseAudio compatibility, pactl with JSON support, FFmpeg with Pulse input, AAC, VA-API and ffprobe
 
@@ -36,13 +35,36 @@ Smaller regions retain their native size. Crops round down to even dimensions. O
 
 ## Live preview
 
-Choose **Show preview** before or during a recording. The image follows the selected display or crop and fits inside the preview without stretching. The preview panel shows the selected display and dimensions while idle. The recording timer stays in the header and the settings scroll separately in small tiles. Use **Hide preview** to stop it independently of recording. The speed choice persists. Preview starts off each launch.
+Choose **Show preview** before or during a recording. The image follows the selected display or crop and fits inside the preview without stretching. The preview panel shows the selected display and dimensions while idle. The recording timer stays in the header and the settings scroll separately in small tiles. Use **Hide preview** to stop it independently of recording. Preview starts off each launch. The quality choice persists. High Quality is the default and replaces the former Smooth preference.
 
-- **Smooth** uses one persistent wf-recorder process and targets 15 fps. CPU scaling and JPEG encoding add load alongside recording.
-- **Economy** requests individual scaled JPEGs from grim at up to 6 fps. Actual speed depends on display size, compositor load and process startup time.
-- Both modes cap the image at 640 × 360. Neither opens audio inputs. Rust delivers JPEGs to WebKit over an in-memory image protocol with caching disabled. WebKit decodes one image at a time and draws it onto a persistent canvas. A speed change keeps the last frame visible until the next one is ready. Changing the source immediately clears the previous image. Unrequested MJPEG frames are discarded, and frames over 1 MiB are rejected.
-- Preview pauses while drawing a region, refreshing devices or when WebKit reports the page or preview hidden. A two-second timeout stops a stalled stream. If the compositor suspends drawing without a visibility event, toggle preview back on to reconnect.
-- Preview shows the selected source before preset scaling. It can include the RiCapture window recursively. Keep the window outside the capture area to avoid this. Use Tab to focus controls and Space to activate buttons. Button movement is disabled when the webview reports reduced motion.
+| Quality | Maximum image | Target fps |
+| --- | --- | ---: |
+| High Quality | 1920 × 1080 | 30 |
+| Balanced | 1280 × 720 | 30 |
+| Economy | 960 × 540 | 15 |
+
+Hover **Live preview** to check the active backend. Neither path opens audio devices. The native GTK OpenGL surface scales RGB frames to fit, retains the previous image during quality changes and clears it on source changes. Preview pauses while picking a region, refreshing devices or when the UI reports it hidden. The window can appear recursively when it overlaps the selected area. Move it outside the crop or onto a second display.
+
+- **DMA-BUF / OpenGL** needs wl_output v4, wlr screencopy v3, Linux DMA-BUF v3 and compatible linear 32-bit RGB on the first render node. For sources fitting 1080p, the compositor fills up to three reusable buffers. EGL imports each frame and the GPU copies it to a private texture before releasing the buffer. This synchronization costs GPU time but avoids CPU pixel copies. After the first image the worker waits for damage. Static displays may show no new frames.
+- **wf-recorder / OpenGL** handles larger sources or unsupported DMA-BUF configurations. One persistent process sends raw BGR0 frames through system memory with Lanczos scaling for oversized sources. This costs more CPU and bandwidth. Both paths keep only the newest pending frame and coalesce paint requests.
+- Recording stays independent. Sharing the existing raw pipe would couple capture startup, scaling, backpressure and shutdown to preview. Preview can stop or switch quality while the encoder keeps running.
+
+### Design references
+
+[OBS Linux PipeWire](https://github.com/obsproject/obs-studio/blob/fb4d98bf/plugins/linux-pipewire/pipewire.c) drains queued buffers in `find_latest_buffer` and imports DMA-BUF textures in `process_video_sync`. RiCapture uses a single pending slot and a raw memory fallback. [wl-screenrec](https://github.com/rosalyntg/wl-screenrec/blob/main/src/main.rs) negotiates format and modifier constraints in `negotiate_format_impl` and maps DRM PRIME frames in `map_drm`. RiCapture uses a narrower linear RGB pool for display and leaves VA-API recording separate.
+
+### Synthetic measurements
+
+Five-second samples on Intel UHD with two isolated headless Sway outputs, a 1080p moving pattern and colored text. CPU covers the application process tree, where 100% is one logical CPU. PSS apportions shared memory. The compositor and pattern generator are excluded. FPS counts preview draws. Text PSNR compares the rendered text area at a 1318-pixel picture width with a Lanczos reference. Higher is closer.
+
+| Mode | FPS | CPU | PSS MiB | Text PSNR dB |
+| --- | ---: | ---: | ---: | ---: |
+| Previous Smooth | 15.0 | 34.4% | 285 | 18.1 |
+| High Quality | 30.0 | 9.2% | 201 | 32.4 |
+| Balanced | 30.0 | 9.2% | 202 | 26.6 |
+| Economy | 15.0 | 4.7% | 206 | 23.8 |
+
+Per-client DRM counters measured 4.7%, 5.3% and 2.5% render engine activity respectively for the three new modes. With a static source High Quality drew no further frames after warmup, used 0.8% CPU and showed no measurable GPU work. Off used 0.2% CPU. High Quality on the raw fallback measured 66.4% CPU. During a silent Client demo recording, preview delivered 29.0–29.4, 30.0 and 15.0 fps respectively. Total CPU ranged from 83–101% with preview and measured 71% with preview hidden. The FFmpeg video engine counter stayed active at 8.6–9.5%. These short samples depend on the compositor and workload.
 
 ## Storage and limitations
 
@@ -52,13 +74,13 @@ Stopping sends SIGINT and allows ten seconds for capture processes to exit. FFmp
 
 ## Verification
 
-Run `pnpm test` on a machine with the Intel render node and FFmpeg described above. Tests use generated frames and sine waves. They check preview selection, MJPEG framing, oversized and incomplete images, region bounds, scaling, frame rates, MP4 decoding, both frequencies in mixed audio, graceful interruption and worker exit. They never open a desktop capture or audio input. Separate headless Sway testing exercised both preview modes, switching and hiding preview during recording, and decoding full-display and cropped MP4s. Display metadata and the region picker were simulated, with audio disabled. Physical Hyprland displays, real Pulse routing, synchronization and sustained performance still need live validation.
+Run `pnpm test` on a machine with the Intel render node and FFmpeg described above. Tests use generated frames and sine waves. They check preview selection, quality caps, frame replacement, stale worker rejection, coalesced wakeups, region bounds, scaling, frame rates, MP4 decoding, both frequencies in mixed audio, graceful interruption and worker exit. They never open a desktop capture or audio input. Separate headless Sway testing exercised all three preview modes, switching and hiding preview during recording, and decoding full-display and cropped MP4s. Display metadata and the region picker were simulated, with audio disabled. Physical Hyprland displays, real Pulse routing, synchronization and sustained performance still need live validation.
 
 
 ### Preview paint regression check
 
 Use an isolated headless Wayland session with no physical devices. Put the app on one virtual display and a bright solid test color on a second. Provide matching synthetic monitor metadata to the test build. Sample the center of the **rendered window** at compositor refresh rate, keeping the pointer outside the sample. DOM load counts alone miss blank paints.
 
-1. Enable Smooth, switch to Economy and back. After the first frame the sample should retain the source color continuously. The preview bounds should stay fixed.
-2. Select a differently colored display. The standby panel may appear until decoding completes. The previous color must never reappear. Hide preview and check that the source is gone.
+1. Enable High Quality, switch to Balanced, Economy and back. After the first frame the sample should retain the source color continuously. The preview bounds should stay fixed.
+2. Select a differently colored display. The standby panel may appear until the new frame arrives. The previous color must never reappear. Hide preview and check that the source is gone.
 3. Repeat during a silent test recording. Verify the saved video decodes and that the recording button remains accessible at the minimum window size.
