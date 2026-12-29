@@ -286,6 +286,51 @@ fn mux(dir: &Path, audio: bool) -> Result<()> {
     }
     Ok(())
 }
+#[derive(Clone, Copy)]
+enum Stage {
+    Audio,
+    Display,
+    Encoder,
+    Save,
+}
+
+fn failure_message(stage: Stage, log: &Path) -> String {
+    use std::io::Read;
+    let mut data = Vec::new();
+    if let Ok(file) = fs::File::open(log) {
+        let _ = file.take(16384).read_to_end(&mut data);
+    }
+    let text = String::from_utf8_lossy(&data);
+    let message = if text.contains("No space left on device") {
+        "Storage full. Free space in Videos before retrying."
+    } else if text.contains("Error parsing options for input file")
+        || text.contains("Unrecognized option")
+    {
+        "FFmpeg rejected recording options. Check the FFmpeg version and update RiCapture."
+    } else {
+        match stage {
+            Stage::Audio => {
+                "Audio capture stopped. Refresh audio devices or switch both inputs off and retry."
+            }
+            Stage::Display => {
+                "Wayland capture stopped. Refresh displays and reselect the capture area."
+            }
+            Stage::Encoder => {
+                "Video encoding stopped. Check Intel VA-API access and available disk space."
+            }
+            Stage::Save => {
+                "Recording could not finish. Check available space and the recovery files."
+            }
+        }
+    };
+    let folder = log
+        .parent()
+        .and_then(Path::file_name)
+        .unwrap_or_default()
+        .to_string_lossy();
+    format!("{message} See {folder}/record.log")
+}
+
 fn record(p: Settings, rx: mpsc::Receiver<()>, shared: &Shared) -> Result<String> {
     let d = devices()?;
     let screen = d
@@ -385,26 +430,36 @@ fn record(p: Settings, rx: mpsc::Receiver<()>, shared: &Shared) -> Result<String
         s.since = Some(Instant::now());
         s.message = "Recording".into();
     }
-    let failed = loop {
-        if !matches!(encoder.try_wait(), Ok(None))
-            || children
-                .iter_mut()
-                .any(|c| !matches!(c.try_wait(), Ok(None)))
+    let failure = loop {
+        // Identify the first failure before shutdown interrupts sibling processes.
+        if children
+            .get_mut(1)
+            .is_some_and(|audio| !matches!(audio.try_wait(), Ok(None)))
         {
-            break true;
+            break Some(Stage::Audio);
+        }
+        if !matches!(children[0].try_wait(), Ok(None)) {
+            break Some(Stage::Display);
+        }
+        if !matches!(encoder.try_wait(), Ok(None)) {
+            break Some(Stage::Encoder);
         }
         if !matches!(
             rx.recv_timeout(Duration::from_millis(200)),
             Err(mpsc::RecvTimeoutError::Timeout)
         ) {
-            break false;
+            break None;
         }
     };
     shared.lock().unwrap().message = "Saving…".into();
     let stopped = finish(&mut children);
     // Let FFmpeg drain the pipe and write its trailer on EOF.
-    if !reap(std::slice::from_mut(&mut encoder)) || !stopped || failed {
-        return Err(format!("Recorder stopped. See {id}.work/record.log"));
+    let encoded = reap(std::slice::from_mut(&mut encoder));
+    if let Some(stage) = failure {
+        return Err(failure_message(stage, &log));
+    }
+    if !stopped || !encoded {
+        return Err(failure_message(Stage::Save, &log));
     }
     mux(&dir, n > 0).map_err(|e| format!("{e} · {id}.work"))?;
     let name = format!("{id}.mp4");

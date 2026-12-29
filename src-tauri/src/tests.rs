@@ -197,3 +197,23 @@ fn pulse_inputs_use_only_demuxer_options() {
         ]
     );
 }
+
+#[test]
+fn error_prioritizes_bad_options_over_cascading_pipe_failure() {
+    let dir = std::env::temp_dir().join(format!("ricapture-errors-{}.work", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let log = dir.join("record.log");
+    fs::write(
+        &log,
+        "Error parsing options for input file test_mic.\nError opening input file pipe:0.",
+    )
+    .unwrap();
+    let msg = failure_message(Stage::Encoder, &log);
+    assert!(msg.contains("FFmpeg rejected") && msg.contains(".work/record.log"));
+    assert!(!msg.contains("test_mic"));
+    fs::write(&log, "Connection refused").unwrap();
+    assert!(failure_message(Stage::Audio, &log).contains("Refresh audio devices"));
+    fs::write(&log, "No space left on device").unwrap();
+    assert!(failure_message(Stage::Audio, &log).contains("Storage full"));
+    fs::remove_dir_all(dir).unwrap();
+}
