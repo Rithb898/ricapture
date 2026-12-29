@@ -62,6 +62,8 @@ type Devices = {
   sources: { name: string; description: string }[];
 };
 async function refresh() {
+  pausePreview();
+  ready = false;
   busy = true;
   draw();
   try {
@@ -107,19 +109,25 @@ async function refresh() {
   } finally {
     busy = false;
     draw();
+    resumePreview();
   }
 }
 fields.onchange = (e) => {
-  if (e.target === screenInput) area = "";
+  if (e.target === screenInput) {
+    area = "";
+    syncPreview();
+  }
   save();
 };
 btn("refresh").onclick = refresh;
 btn("folder").onclick = () => invoke("open_folder").catch(fail);
 btn("full").onclick = () => {
   area = "";
+  syncPreview();
   save();
 };
 btn("region").onclick = async () => {
+  pausePreview();
   busy = true;
   draw();
   try {
@@ -130,6 +138,7 @@ btn("region").onclick = async () => {
   } finally {
     busy = false;
     draw();
+    resumePreview();
   }
 };
 let interval = 0;
@@ -199,6 +208,101 @@ recordButton.onclick = async () => {
     }
   }, 1000);
 };
+const view = el("view"),
+  signal = el("signal"),
+  toggle = btn("preview"),
+  mode = select("mode");
+let enabled = false,
+  suspended = false,
+  visible = true,
+  generation = 0,
+  sequence = 0;
+mode.value =
+  localStorage.getItem("previewMode") === "economy" ? "economy" : "smooth";
+function pausePreview() {
+  suspended = true;
+  syncPreview();
+}
+function resumePreview() {
+  suspended = false;
+  syncPreview();
+}
+function syncPreview() {
+  const current = ++generation;
+  const active = enabled && ready && !document.hidden && !suspended && visible;
+  toggle.setAttribute("aria-pressed", String(enabled));
+  toggle.classList.toggle("active", enabled);
+  toggle.textContent = enabled ? "Hide preview" : "Show preview";
+  view.replaceChildren();
+  signal.className = "";
+  signal.textContent = !enabled
+    ? "Preview off"
+    : active
+      ? "Connecting…"
+      : "Preview paused";
+  document.body.classList.toggle("previewing", enabled);
+  const source = screenInput.value + " · " + (area || "Full display");
+  const error = (reason: unknown) => {
+    if (current !== generation) return;
+    enabled = false;
+    syncPreview();
+    signal.className = "error";
+    signal.textContent = String(reason);
+  };
+  invoke<number>("preview_set", {
+    screen: active ? screenInput.value : "",
+    region: area,
+    smooth: mode.value === "smooth",
+  })
+    .then((id) => {
+      if (current !== generation || !active) return;
+      function next() {
+        if (current !== generation) return;
+        const image = new Image();
+        image.alt = "Live preview of " + source;
+        image.onload = () => {
+          if (current !== generation) return;
+          view.replaceChildren(image);
+          signal.className = "connected";
+          signal.textContent = "Live · " + source;
+          requestAnimationFrame(next);
+        };
+        image.onerror = () => {
+          if (current !== generation) return;
+          invoke<string>("preview_error")
+            .then((reason) =>
+              error(reason || "Preview unavailable. Try another mode."),
+            )
+            .catch(error);
+        };
+        image.src = "preview://localhost/" + id + "?frame=" + ++sequence;
+      }
+      requestAnimationFrame(next);
+    })
+    .catch((reason) => {
+      if (active) error(reason);
+    });
+}
+toggle.onclick = () => {
+  enabled = !enabled;
+  visible = true;
+  syncPreview();
+};
+mode.onchange = () => {
+  localStorage.setItem("previewMode", mode.value);
+  syncPreview();
+};
+document.addEventListener("visibilitychange", syncPreview);
+window.addEventListener("pagehide", pausePreview);
+window.addEventListener("pageshow", () => {
+  if (ready) resumePreview();
+});
+new IntersectionObserver(([entry]) => {
+  if (enabled && visible !== entry.isIntersecting) {
+    visible = entry.isIntersecting;
+    syncPreview();
+  }
+}).observe(el("view"));
 refresh().then(async () => {
   if ((await invoke<[boolean]>("status"))[0]) poll();
 });

@@ -10,10 +10,10 @@
         "windows": [
             {
                 "title": "RiCapture",
-                "width": 490,
-                "height": 565,
-                "minWidth": 450,
-                "minHeight": 540
+                "width": 900,
+                "height": 540,
+                "minWidth": 360,
+                "minHeight": 340
             }
         ],
         "security": {

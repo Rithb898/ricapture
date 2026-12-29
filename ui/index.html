@@ -12,47 +12,62 @@
       ><button id="folder">Open folder ↗</button>
     </header>
     <main>
-      <section><span id="state">Ready</span><time>00:00:00</time></section>
-      <fieldset disabled>
-        <div class="row">
-          <label for="screen">Display</label
-          ><select id="screen"></select
-          ><button
-            id="refresh"
-            title="Refresh displays and audio devices"
-            aria-label="Refresh devices"
-          >
-            ↻
-          </button>
-        </div>
-        <div class="row">
-          <span>Area</span>
-          <div class="pair">
-            <button id="full">Full display</button
-            ><button id="region">Draw region</button>
-          </div>
-        </div>
-        <hr />
-        <div class="row">
-          <label for="speaker">Speakers</label
-          ><select id="speaker"></select>
-        </div>
-        <div class="row">
-          <label for="mic">Microphone</label
-          ><select id="mic"></select>
-        </div>
-        <hr />
-        <div class="row">
-          <label for="preset">Preset</label
-          ><select id="preset">
-            <option value="demo">Client demo · 1080p / 30 fps</option>
-            <option value="meeting">Meeting · 720p / 15 fps</option>
-            <option value="ai">AI feedback · 900p / 12 fps</option>
+      <aside>
+        <div class="toolbar">
+          <button id="preview" aria-pressed="false">Preview</button>
+          <select id="mode" aria-label="Preview speed">
+            <option value="smooth">Smooth · 15 fps</option>
+            <option value="economy">Economy · 6 fps</option>
           </select>
         </div>
-      </fieldset>
-      <p role="status"></p>
-      <button id="record" disabled>Start recording</button>
+        <div id="view"></div>
+        <div id="signal" role="status">Preview off</div>
+      </aside>
+      <div class="controls">
+        <section><span id="state">Ready</span><time>00:00:00</time></section>
+        <fieldset disabled>
+          <div class="row">
+            <label for="screen">Display</label
+            ><select id="screen"></select
+            ><button
+              id="refresh"
+              title="Refresh displays and audio devices"
+              aria-label="Refresh devices"
+            >
+              ↻
+            </button>
+          </div>
+          <div class="row">
+            <span>Area</span>
+            <div class="pair">
+              <button id="full">Full display</button
+              ><button id="region">Draw region</button>
+            </div>
+          </div>
+          <hr />
+          <div class="row">
+            <label for="speaker">Speakers</label
+            ><select id="speaker"></select>
+          </div>
+          <div class="row">
+            <label for="mic">Microphone</label
+            ><select id="mic"></select>
+          </div>
+          <hr />
+          <div class="row">
+            <label for="preset">Preset</label
+            ><select id="preset">
+              <option value="demo">Client demo · 1080p / 30 fps</option>
+              <option value="meeting">Meeting · 720p / 15 fps</option>
+              <option value="ai">AI feedback · 900p / 12 fps</option>
+            </select>
+          </div>
+        </fieldset>
+        <footer>
+          <p role="status"></p>
+          <button id="record" disabled>Start recording</button>
+        </footer>
+      </div>
     </main>
   </body>
 </html>
