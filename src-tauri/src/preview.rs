@@ -1,20 +1,35 @@
-// WebKit pulls one image at a time. Smooth mode drains MJPEG between requests.
+// WebKit pulls one image at a time. Drain MJPEG even when WebKit is busy.
 use super::*;
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::sync::Arc;
 
-const PERIOD: Duration = Duration::from_millis(167);
-const MAX_BYTES: usize = 1024 * 1024;
+// Enough for a detailed 1080p JPEG, with a hard ceiling on malformed streams.
+const MAX_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    High,
+    Balanced,
+    Economy,
+}
+
+impl Quality {
+    fn profile(self) -> (i32, i32, i32) {
+        match self {
+            Self::High => (1920, 1080, 30),
+            Self::Balanced => (1280, 720, 30),
+            Self::Economy => (960, 540, 15),
+        }
+    }
+}
+
 struct Target {
     screen: String,
     area: String,
-    scale: f64,
     size: (i32, i32),
-    layout: (i32, i32, i32, i32),
 }
 impl Target {
     fn new(screen: &Screen, area: &str) -> Result<Self> {
@@ -23,20 +38,22 @@ impl Target {
             return Err("Invalid display size".into());
         }
         Ok(Self {
-            size: (w, h),
             screen: screen.name.clone(),
             area,
-            scale: (640. / w as f64).min(360. / h as f64).min(1.),
-            layout: (screen.x, screen.y, screen.width, screen.height),
+            size: (w, h),
         })
     }
-    fn smooth(&self) -> Command {
-        let even = |n: i32| ((n as f64 * self.scale).round() as i32 & !1).max(2);
-        let filter = format!(
-            "fps=15,scale={}:{}:flags=fast_bilinear",
-            even(self.size.0),
-            even(self.size.1)
-        );
+    fn dimensions(&self, quality: Quality) -> (i32, i32) {
+        let (mw, mh, _) = quality.profile();
+        let (w, h) = self.size;
+        let scale = (mw as f64 / w as f64).min(mh as f64 / h as f64).min(1.);
+        let fit = |n: i32| ((n as f64 * scale).round() as i32).max(1);
+        (fit(w), fit(h))
+    }
+    fn command(&self, quality: Quality) -> Command {
+        let (w, h) = self.dimensions(quality);
+        let (_, _, fps) = quality.profile();
+        let filter = format!("fps={fps},scale={w}:{h}:flags=lanczos");
         let mut cmd = Command::new("wf-recorder");
         cmd.args([
             "-o",
@@ -47,9 +64,13 @@ impl Target {
             "-F",
             &filter,
             "-x",
-            "yuvj420p",
+            "yuvj444p",
             "-p",
-            "threads=1",
+            "threads=2",
+            "-p",
+            "qmin=2",
+            "-p",
+            "qmax=2",
             "-m",
             "mjpeg",
             "-y",
@@ -60,25 +81,6 @@ impl Target {
             cmd.args(["-g", &self.area]);
         }
         cmd
-    }
-    fn command(&self) -> Command {
-        let mut c = Command::new("grim");
-        c.args([
-            "-t",
-            "jpeg",
-            "-q",
-            "78",
-            "-s",
-            &self.scale.to_string(),
-            "-c",
-        ]);
-        if self.area.is_empty() {
-            c.args(["-o", &self.screen]);
-        } else {
-            c.args(["-g", &self.area]);
-        }
-        c.arg("-");
-        c
     }
 }
 
@@ -121,7 +123,7 @@ pub fn preview_set(
     state: tauri::State<Arc<Preview>>,
     screen: String,
     region: String,
-    smooth: bool,
+    quality: Quality,
 ) -> Result<u64> {
     state.cancel();
     let mut session = state.session.lock().unwrap();
@@ -142,7 +144,7 @@ pub fn preview_set(
     thread::spawn(move || {
         let _guard = preview.gate.lock().unwrap();
         let mut pending = None;
-        let result = stream(&target, smooth, &rx, &mut pending, || preview.valid(id));
+        let result = stream(&target, quality, &rx, &mut pending, || preview.valid(id));
         {
             let mut s = preview.session.lock().unwrap();
             if s.id == id {
@@ -179,68 +181,48 @@ pub fn respond(state: Arc<Preview>, path: &str, reply: Reply) {
 // Drain the encoder even when WebKit is slow, discarding unrequested frames.
 fn stream(
     target: &Target,
-    smooth: bool,
+    quality: Quality,
     rx: &mpsc::Receiver<Reply>,
     pending: &mut Option<Reply>,
     valid: impl Fn() -> bool,
 ) -> Result<()> {
-    while valid() {
-        *pending = Some(
-            rx.recv_timeout(Duration::from_secs(2))
-                .map_err(|_| "Preview paused")?,
-        );
-        let started = Instant::now();
-        let mut cmd = if smooth {
-            target.smooth()
-        } else {
-            let displays = screens()?;
-            let screen = displays
-                .iter()
-                .find(|s| s.name == target.screen)
-                .ok_or("Display disconnected")?;
-            if Target::new(screen, &target.area)?.layout != target.layout {
-                return Err("Layout changed. Refresh displays.".into());
-            }
-            target.command()
-        };
-        if !valid() {
-            break;
-        }
-        tie_to_worker(&mut cmd);
-        let mut child = cmd
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?;
-        let last = std::cell::Cell::new(Instant::now());
-        let result = read_images(
-            child.stdout.take().unwrap(),
-            || valid() && last.get().elapsed() < Duration::from_secs(2),
-            |bytes| {
-                if !valid() {
-                    return false;
-                }
-                if pending.is_none() {
-                    *pending = rx.try_recv().ok()
-                }
-                if let Some(reply) = pending.take() {
-                    send(reply, bytes);
-                    last.set(Instant::now());
-                }
-                smooth
-            },
-        );
-        let _ = child.kill();
-        let _ = child.wait();
-        result?;
-        if smooth {
-            return Err("Preview paused or timed out".into());
-        }
-        thread::sleep(PERIOD.saturating_sub(started.elapsed()));
+    *pending = Some(
+        rx.recv_timeout(Duration::from_secs(3))
+            .map_err(|_| "Preview paused")?,
+    );
+    let mut cmd = target.command(quality);
+    if !valid() {
+        return Ok(());
     }
-    Ok(())
+    tie_to_worker(&mut cmd);
+    let mut child = cmd
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?;
+    let last = std::cell::Cell::new(Instant::now());
+    let result = read_images(
+        child.stdout.take().unwrap(),
+        || valid() && last.get().elapsed() < Duration::from_secs(2),
+        |bytes| {
+            if !valid() {
+                return false;
+            }
+            if pending.is_none() {
+                *pending = rx.try_recv().ok()
+            }
+            if let Some(reply) = pending.take() {
+                send(reply, bytes);
+                last.set(Instant::now());
+            }
+            true
+        },
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    result
 }
 
 fn read_images(
@@ -266,21 +248,27 @@ fn read_images(
         if n == 0 {
             return Err("Preview stopped. Check the display or switch modes.".into());
         }
-        for &b in &buf[..n] {
-            if bytes.len() >= MAX_BYTES {
+        // Search only the new bytes and the previous trailing byte, including
+        // split markers. Avoid scanning every pixel byte in a Rust debug loop.
+        let mut start = bytes.len().saturating_sub(1);
+        bytes.extend_from_slice(&buf[..n]);
+        while let Some(offset) = memchr::memmem::find(&bytes[start..], &[255, 217]) {
+            let end = start + offset + 2;
+            if end > MAX_BYTES {
                 return Err("Preview frame too large".into());
             }
-            bytes.push(b);
-            if bytes.ends_with(&[255, 216]) {
-                bytes.clear();
-                bytes.extend_from_slice(&[255, 216]);
+            let tail = bytes.split_off(end);
+            let mut jpeg = std::mem::replace(&mut bytes, tail);
+            if let Some(begin) = memchr::memmem::find(&jpeg, &[255, 216]) {
+                jpeg.drain(..begin);
+                if !frame(jpeg) {
+                    return Ok(());
+                }
             }
-            if bytes.ends_with(&[255, 217])
-                && bytes.starts_with(&[255, 216])
-                && !frame(std::mem::take(&mut bytes))
-            {
-                return Ok(());
-            }
+            start = 0;
+        }
+        if bytes.len() > MAX_BYTES {
+            return Err("Preview frame too large".into());
         }
     }
     Err("Preview timed out".into())
@@ -306,22 +294,21 @@ mod tests {
             transform: 0,
         };
         let full = Target::new(&output, "").unwrap();
-        assert_eq!(full.scale, 1. / 3.);
-        assert!(args(full.smooth())
-            .iter()
-            .any(|a| a.contains("fps=15,scale=640:360")));
-        assert!(args(full.command())
-            .windows(2)
-            .any(|a| a == ["-o", "TEST-1"]));
         let crop = Target::new(&output, "-1800,50 801x601").unwrap();
-        for cmd in [crop.smooth(), crop.command()] {
-            let opts = args(cmd);
+        for q in [Quality::High, Quality::Balanced, Quality::Economy] {
+            let (w, h, fps) = q.profile();
+            assert_eq!(full.dimensions(q), (w, h));
+            let args_full = args(full.command(q));
+            assert!(args_full
+                .iter()
+                .any(|a| a.contains(&format!("fps={fps},scale={w}:{h}"))));
+            assert!(args_full.windows(2).any(|a| a == ["-o", "TEST-1"]));
+            let opts = args(crop.command(q));
             assert!(opts.windows(2).any(|a| a == ["-g", "-1800,50 800x600"]));
             assert!(!opts.iter().any(|a| a == "-a" || a.contains("audio")));
         }
-        assert!(args(crop.smooth())
-            .iter()
-            .any(|a| a.contains("scale=480:360")));
+        assert_eq!(crop.dimensions(Quality::High), (800, 600));
+        assert_eq!(crop.dimensions(Quality::Economy), (720, 540));
     }
     #[test]
     fn parse_multiple_frames_across_pipe_reads() {

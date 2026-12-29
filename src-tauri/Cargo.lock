@@ -2247,6 +2247,7 @@ name = "ricapture"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "memchr",
  "serde",
  "serde_json",
  "tauri",

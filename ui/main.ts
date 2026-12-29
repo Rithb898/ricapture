@@ -232,8 +232,12 @@ let enabled = false,
   visible = true,
   generation = 0,
   sequence = 0;
+const savedQuality = localStorage.getItem("previewMode");
 mode.value =
-  localStorage.getItem("previewMode") === "economy" ? "economy" : "smooth";
+  savedQuality === "balanced" || savedQuality === "economy"
+    ? savedQuality
+    : "high";
+if (savedQuality === "smooth") localStorage.setItem("previewMode", "high");
 function pausePreview() {
   suspended = true;
   syncPreview();
@@ -281,7 +285,7 @@ function syncPreview() {
   invoke<number>("preview_set", {
     screen: active ? screenInput.value : "",
     region: area,
-    smooth: mode.value === "smooth",
+    quality: mode.value,
   })
     .then((id) => {
       if (current !== generation || !active) return;
