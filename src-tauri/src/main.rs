@@ -353,3 +353,6 @@ fn main() {
         .run(tauri::generate_context!())
         .expect("RiCapture failed");
 }
+
+#[cfg(test)]
+mod tests;
