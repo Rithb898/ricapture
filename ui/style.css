@@ -168,3 +168,22 @@ p.error {
 fieldset:disabled {
   opacity: 1;
 }
+body {
+  max-width: 580px;
+  margin: auto;
+}
+@media (max-height: 555px) {
+  body {
+    padding: 8px 18px;
+  }
+  section {
+    margin: 5px 0 10px;
+    padding: 7px 14px;
+  }
+  hr {
+    margin: 9px 0;
+  }
+  p {
+    margin: 7px 0;
+  }
+}

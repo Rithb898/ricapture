@@ -123,10 +123,10 @@ btn("region").onclick = async () => {
   busy = true;
   draw();
   try {
-    area = await invoke<string>("select_region");
+    area = await invoke<string>("select_region", { screen: screenInput.value });
     save();
-  } catch {
-    message("Selection cancelled or slurp unavailable.");
+  } catch (e) {
+    fail(e);
   } finally {
     busy = false;
     draw();

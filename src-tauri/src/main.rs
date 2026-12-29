@@ -51,8 +51,21 @@ fn devices() -> Result<Devices> {
     })
 }
 #[tauri::command]
-async fn select_region() -> Result<String> {
-    read("slurp", &["-f", "%x,%y %wx%h"])
+async fn select_region(screen: String) -> Result<String> {
+    let area = read("slurp", &["-f", "%x,%y %wx%h"]).map_err(|e| {
+        if e.trim() == "slurp:" {
+            "Selection cancelled".into()
+        } else {
+            e
+        }
+    })?;
+    let d = devices()?;
+    let output = d
+        .screens
+        .iter()
+        .find(|s| s.name == screen)
+        .ok_or("Display disconnected")?;
+    Ok(geometry(output, &area)?.2)
 }
 #[derive(Deserialize)]
 struct Settings {
@@ -174,6 +187,20 @@ fn launch(c: &mut Command, log: &Path) -> Result<Child> {
         .append(true)
         .open(log)
         .map_err(err)?;
+    // Linux ties the child to the spawning worker thread. Only use
+    // async-signal-safe operations between fork and exec.
+    let parent = std::process::id();
+    unsafe {
+        c.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() as u32 != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
     c.process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -338,7 +365,6 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.state::<Shared>().lock().unwrap().stop.is_some() {
                     api.prevent_close();
-                    let _ = window.set_title("RiCapture — Stop and save before closing");
                 }
             }
         })

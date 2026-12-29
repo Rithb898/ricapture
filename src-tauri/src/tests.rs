@@ -167,3 +167,13 @@ fn interrupt_and_reap() {
         .success());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn worker_exit_interrupts_child() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut child =
+        thread::spawn(|| launch(Command::new("sleep").arg("3"), Path::new("/dev/null")).unwrap())
+            .join()
+            .unwrap();
+    assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGINT));
+}
