@@ -203,3 +203,85 @@ fn error_prioritizes_bad_options_over_cascading_pipe_failure() {
     assert!(failure_message(Stage::Audio, &log).contains("Storage full"));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn joined_video_has_one_audio_timeline_and_no_pause_gap() {
+    let dir = std::env::temp_dir().join(format!("ricapture-join-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    for (i, color) in ["red", "blue"].iter().enumerate() {
+        let status = Command::new("ffmpeg")
+            .current_dir(&dir)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("color={color}:s=320x240:r=30:d=1,format=nv12"),
+                "-vaapi_device",
+                "/dev/dri/renderD128",
+                "-vf",
+                "hwupload",
+                "-c:v",
+                "hevc_vaapi",
+                "-bf",
+                "0",
+                "-qp",
+                "24",
+                &format!("part-{i}.mkv"),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    fs::write(
+        dir.join("segments.txt"),
+        "file 'part-0.mkv'\nfile 'part-1.mkv'\n",
+    )
+    .unwrap();
+    fs::write(dir.join("mic.pcm"), vec![0u8; 48000 * 4 * 2]).unwrap();
+    recording::assemble(&dir, "hevc", "96k").unwrap();
+    let file = dir.join("result.mp4");
+    let probe = read(
+        "ffprobe",
+        &[
+            "-v",
+            "error",
+            "-show_entries",
+            "packet=stream_index,pts_time:stream=codec_tag_string,duration",
+            "-of",
+            "json",
+            file.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+    let data: serde_json::Value = serde_json::from_str(&probe).unwrap();
+    assert_eq!(data["streams"][0]["codec_tag_string"], "hvc1");
+    for (index, interval) in [1. / 30., 1024. / 48000.].iter().enumerate() {
+        let pts: Vec<f64> = data["packets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["stream_index"] == index)
+            .map(|p| p["pts_time"].as_str().unwrap().parse().unwrap())
+            .collect();
+        assert!(pts.len() >= 60);
+        assert!(pts
+            .windows(2)
+            .all(|w| (w[1] - w[0] - interval).abs() < 0.002));
+        let duration: f64 = data["streams"][index]["duration"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((duration - 2.).abs() < 0.01);
+    }
+    assert!(Command::new("ffmpeg")
+        .args(["-v", "error", "-xerror", "-i"])
+        .arg(file)
+        .args(["-f", "null", "-"])
+        .status()
+        .unwrap()
+        .success());
+    fs::remove_dir_all(dir).unwrap();
+}

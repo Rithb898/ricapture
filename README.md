@@ -8,8 +8,8 @@ Use a Hyprland session with these dependencies available.
 
 - Rust and Cargo, Node.js and pnpm, a C toolchain, pkg-config, GTK 3, libepoxy, GBM, EGL, desktop OpenGL 3.2, WebKitGTK 4.1 and the Tauri 2 Linux development dependencies
 - wf-recorder 0.6.0 with Wayland screencopy, rawvideo and NUT output, hyprctl, slurp, GNU date and xdg-open on PATH
-- Intel iHD VA-API with H.264 encoding on the first render node (`/dev/dri/renderD128`)
-- PipeWire with PulseAudio compatibility, pactl with JSON support, FFmpeg with Pulse input, AAC, VA-API and ffprobe
+- Intel iHD VA-API with H.264 encoding and optionally HEVC encoding on the first render node (`/dev/dri/renderD128`)
+- PipeWire with PulseAudio compatibility, pactl with JSON support, parec, FFmpeg with AAC and VA-API, and ffprobe
 
 ```sh
 pnpm install --frozen-lockfile
@@ -20,10 +20,19 @@ pnpm start
 
 ## Record
 
-1. Choose a display. For a crop, select **Draw region** and drag inside that display. Escape cancels. Use **Full display** to clear the crop.
-2. Choose a speaker monitor and a microphone independently. Both default to Off. The refresh arrow reloads all devices. Choices persist locally.
-3. Choose a preset and press **Start recording**. The three-second countdown gives you time to move the window off the recorded display. The window itself will appear if left in the capture area.
-4. Press **Stop and save** and wait for the filename. Closing is blocked during capture and finalization. **Open folder** opens `~/Videos/RiCapture`.
+1. Choose **Full display**, **Region** or **Window**. For a region, select a display first, then drag inside it. Escape cancels. Window mode requires an explicit application selection after launch.
+2. Turn on **Record system audio** for the default output or pick a specific output. The default resolves at recording start. Select a named microphone independently or leave it Off. Both inputs start off on a fresh install. Refresh reloads device choices.
+3. Choose a preset, Intel encoder, quality and audio bitrate. Scroll the settings panel in small tiles. **Start recording** begins a three-second countdown. Move RiCapture outside the capture area for display or region recordings.
+4. **Mute system** and **Mute mic** silence only the respective recorded track. The devices stay open while muted. **Pause** closes the current segment and releases recording inputs. **Resume** keeps the mute choices. The timer excludes paused time. An enabled preview remains live while paused.
+5. **Stop and save** works while recording or paused. Wait for the filename. Closing is blocked through finalization. **Open folder** opens `~/Videos/RiCapture`.
+
+**Window privacy.** RiCapture uses the compositor's stable foreign toplevel identifier with `ext_foreign_toplevel_list_v1`, `ext_foreign_toplevel_image_capture_source_manager_v1` and `ext_image_copy_capture_manager_v1`. The helper never binds a display output. It cannot fall back to desktop pixels. Window titles and identifiers are excluded from saved preferences. Check preview to distinguish similar titles. A separate dialog, menu or cursor might be absent. System audio includes every app on the selected output.
+
+Keep the selected window mapped and at the same size. Closing or resizing can end capture and trigger recovery. A hidden or minimized window may freeze until the compositor repaints. Unsupported formats or missing protocols produce an error. Window capture needs a compatible 32-bit RGB shared memory format, dimensions of 16–8192 pixels per side and at most 16 megapixels.
+
+### Encoding
+
+H.264 is the compatibility default. HEVC uses Intel hardware and the MP4 `hvc1` tag. It can save space, but playback and browser support vary. Both use constant QP. Leave **Video quality** on Preset for the original settings, or choose 20 for detail, 24 for balance or 28 for smaller files. Lower QP retains more detail. File size varies with motion and content. Stereo AAC offers 96, 128 (default) or 160 kbps. No post-recording video compression pass runs.
 
 | Preset | Maximum frame | FPS | H.264 QP |
 | --- | --- | ---: | ---: |
@@ -31,11 +40,11 @@ pnpm start
 | Meeting | 1280 × 720 | 15 | 28 |
 | AI feedback | 1600 × 900 | 12 | 24 |
 
-Smaller regions retain their native size. Crops round down to even dimensions. Only unrotated 1× displays are supported. Regions must be at least 16 × 16 and cannot span displays.
+Smaller regions retain their native size. Crops round down to even dimensions. For display and region capture, only unrotated 1× displays are supported. Regions must be at least 16 × 16 and cannot span displays.
 
 ## Live preview
 
-Choose **Show preview** before or during a recording. The image follows the selected display or crop and fits inside the preview without stretching. The preview panel shows the selected display and dimensions while idle. The recording timer stays in the header and the settings scroll separately in small tiles. Use **Hide preview** to stop it independently of recording. Preview starts off each launch. The quality choice persists. High Quality is the default and replaces the former Smooth preference.
+Choose **Show preview** before or during a recording. The image follows the selected display, crop or window and fits inside the preview without stretching. The preview panel shows the selected display and dimensions while idle. The recording timer stays in the header and the settings scroll separately in small tiles. Use **Hide preview** to stop it independently of recording. Preview starts off each launch. The quality choice persists. High Quality is the default and replaces the former Smooth preference.
 
 | Quality | Maximum image | Target fps |
 | --- | --- | ---: |
@@ -43,10 +52,11 @@ Choose **Show preview** before or during a recording. The image follows the sele
 | Balanced | 1280 × 720 | 30 |
 | Economy | 960 × 540 | 15 |
 
-Hover **Live preview** to check the active backend. Neither path opens audio devices. The native GTK OpenGL surface scales RGB frames to fit, retains the previous image during quality changes and clears it on source changes. Preview pauses while picking a region, refreshing devices or when the UI reports it hidden. The window can appear recursively when it overlaps the selected area. Move it outside the crop or onto a second display.
+Hover **Live preview** to check the active backend. No preview path opens audio devices. The native GTK OpenGL surface scales RGB frames to fit, retains the previous image during quality changes and clears it on source changes. Preview pauses while picking a region, refreshing devices or when the UI reports it hidden. The window can appear recursively when it overlaps the selected area. Move it outside the crop or onto a second display.
 
 - **DMA-BUF / OpenGL** needs wl_output v4, wlr screencopy v3, Linux DMA-BUF v3 and compatible linear 32-bit RGB on the first render node. For sources fitting 1080p, the compositor fills up to three reusable buffers. EGL imports each frame and the GPU copies it to a private texture before releasing the buffer. This synchronization costs GPU time but avoids CPU pixel copies. After the first image the worker waits for damage. Static displays may show no new frames.
-- **wf-recorder / OpenGL** handles larger sources or unsupported DMA-BUF configurations. One persistent process sends raw BGR0 frames through system memory with Lanczos scaling for oversized sources. This costs more CPU and bandwidth. Both paths keep only the newest pending frame and coalesce paint requests.
+- **wf-recorder / OpenGL** handles larger sources or unsupported DMA-BUF configurations. One persistent process sends raw BGR0 frames through system memory with Lanczos scaling for oversized sources. This costs more CPU and bandwidth. All paths keep only the newest pending frame and coalesce paint requests.
+- **Window / OpenGL** uses a separate native window helper and uploads RGB through system memory. Window preview and recording each have their own connection. Expect higher CPU usage than display DMA-BUF, especially at large sizes. The helper repeats the last frame between damage events.
 - Recording stays independent. Sharing the existing raw pipe would couple capture startup, scaling, backpressure and shutdown to preview. Preview can stop or switch quality while the encoder keeps running.
 
 ### Design references
@@ -68,14 +78,29 @@ Per-client DRM counters measured 4.7%, 5.3% and 2.5% render engine activity resp
 
 ## Storage and limitations
 
-wf-recorder pipes timestamped raw frames through system memory to FFmpeg, which handles Intel VA-API scaling and H.264 encoding. This avoids a hardware upload failure in wf-recorder 0.6.0. Full HD at 30 fps moves about 249 MB/s through the video pipe. Hide preview if recording performance suffers. FFmpeg records the selected Pulse sources separately from video, mixing two inputs into one stereo AAC track. Inputs start independently, so startup offsets and long-session drift are possible. Monitor sources are recognized by the Pulse `.monitor` suffix. A working Pulse server is needed for device discovery even with both inputs off.
+Display and region recording pipe timestamped raw frames from wf-recorder to FFmpeg. Window recording pipes raw frames with wall-clock timestamps. Intel VA-API handles scaling and encoding. Full HD at 30 fps moves about 249 MB/s through the video pipe. There is no software encoder fallback.
 
-Stopping sends SIGINT and allows ten seconds for capture processes to exit. FFmpeg then copies the tracks into a timestamped MP4 and ffprobe checks the streams. Allow space for roughly twice the recording size until this completes. Failed sessions can leave a sibling `.work` directory with a log and partial media. Inspect it before deleting it. A forced shutdown may leave incomplete files. There is no software encoder fallback.
+Each enabled Pulse source runs through parec at 48 kHz. RiCapture applies mute to 20 ms PCM blocks before writing them to the private work directory. Device and pipeline latency still apply. The worker corrects larger clock discrepancies and pads or trims each audio boundary to match the encoded video. Resume starts a fresh video segment. FFmpeg joins the segments by stream copy and encodes a single stereo AAC mix once. This avoids repeated AAC priming delays. The final save can take time on long recordings.
+
+Allow space for approximately twice the video size plus **691 MB per enabled input per hour** of temporary PCM, including muted periods. Successful sessions remove temporary files. A failed session may contain sensitive material in a sibling `.work` folder. Keep it until you verify the output. A source failure triggers an attempt to save completed material and keeps the work folder. An abrupt power loss or full disk can still leave an incomplete last segment.
+
+### Manual recovery
+
+If a save failed, first check for a playable `result.mp4` inside the session's work directory. Preserve a copy before trying repairs. From a **copy** of that directory, the following command joins the completed segments listed in `segments.txt` with both audio inputs. Remove the missing input and replace the filter and its output mapping with `-map 1:a` for one input. With no audio, omit both PCM inputs, the filter and audio options. If the manifest is missing, inspect each `part-N.mkv` with ffprobe and list intact parts in numeric order, one line like `file 'part-0.mkv'` per segment.
+
+```sh
+ffmpeg -n -f concat -safe 1 -i segments.txt \
+  -f s16le -ar 48000 -ac 2 -i system.pcm \
+  -f s16le -ar 48000 -ac 2 -i mic.pcm \
+  -filter_complex '[1:a][2:a]amix=inputs=2:duration=longest[m]' \
+  -map 0:v -map '[m]' -c:v copy -c:a aac -b:a 128k -shortest -movflags +faststart recovered.mp4
+```
 
 ## Verification
 
-Run `pnpm test` on a machine with the Intel render node and FFmpeg described above. Tests use generated frames and sine waves. They check preview selection, quality caps, frame replacement, stale worker rejection, coalesced wakeups, region bounds, scaling, frame rates, MP4 decoding, both frequencies in mixed audio, graceful interruption and worker exit. They never open a desktop capture or audio input. Separate headless Sway testing exercised all three preview modes, switching and hiding preview during recording, and decoding full-display and cropped MP4s. Display metadata and the region picker were simulated, with audio disabled. Physical Hyprland displays, real Pulse routing, synchronization and sustained performance still need live validation.
+Run `pnpm test` on a machine with the Intel render node, both hardware encoders and FFmpeg described above. Tests use synthetic video and audio. They check preview bounds and stale frames, region selection, scaling, mixed frequencies, audio timing correction, worker exit and a two-part HEVC join with continuous audio and video packet timestamps. They never open a physical capture device.
 
+Isolated headless Sway testing exercised display, crop and window capture with synthetic monitor metadata and a simulated region picker. A separate PipeWire server supplied 440 Hz and 880 Hz through virtual inputs. Tests checked independent mutes across pause, saving while paused, concurrent preview, H.264 and HEVC decoding, window resize recovery and exclusion of an overlapping window. Actual Hyprland rendering, physical input latency and long-session drift still need live validation.
 
 ### Preview paint regression check
 
