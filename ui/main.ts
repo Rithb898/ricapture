@@ -227,13 +227,26 @@ function resumePreview() {
   suspended = false;
   syncPreview();
 }
+// Keep the backing surface attached. Replacing an img on load exposes the
+// background for a paint in WebKitGTK, even with an already loaded JPEG.
+const surface = document.createElement("canvas");
+surface.setAttribute("role", "img");
+const paint = surface.getContext("2d", { alpha: false })!;
+view.append(surface);
+let paintedSource = "";
 function syncPreview() {
   const current = ++generation;
   const active = enabled && ready && !document.hidden && !suspended && visible;
   toggle.setAttribute("aria-pressed", String(enabled));
   toggle.classList.toggle("active", enabled);
   toggle.textContent = enabled ? "Hide preview" : "Show preview";
-  view.replaceChildren();
+  const source = screenInput.value + " · " + (area || "Full display");
+  if (!active || source !== paintedSource) {
+    surface.hidden = true;
+    surface.width = 0;
+    paintedSource = "";
+    view.classList.remove("has-frame");
+  }
   signal.className = "";
   signal.textContent = !enabled
     ? "Preview off"
@@ -241,7 +254,6 @@ function syncPreview() {
       ? "Connecting…"
       : "Preview paused";
   document.body.classList.toggle("previewing", enabled);
-  const source = screenInput.value + " · " + (area || "Full display");
   const error = (reason: unknown) => {
     if (current !== generation) return;
     enabled = false;
@@ -256,28 +268,39 @@ function syncPreview() {
   })
     .then((id) => {
       if (current !== generation || !active) return;
-      function next() {
+      async function next() {
         if (current !== generation) return;
         const image = new Image();
-        image.alt = "Live preview of " + source;
-        image.onload = () => {
-          if (current !== generation) return;
-          view.replaceChildren(image);
-          signal.className = "connected";
-          signal.textContent = "Live · " + source;
-          requestAnimationFrame(next);
-        };
-        image.onerror = () => {
-          if (current !== generation) return;
-          invoke<string>("preview_error")
-            .then((reason) =>
-              error(reason || "Preview unavailable. Try another mode."),
-            )
-            .catch(error);
-        };
         image.src = "preview://localhost/" + id + "?frame=" + ++sequence;
+        try {
+          await image.decode();
+        } catch {
+          if (current !== generation) return;
+          const reason = await invoke<string>("preview_error").catch(() => "");
+          error(reason || "Preview unavailable. Try another mode.");
+          return;
+        }
+        if (current !== generation) return;
+        requestAnimationFrame(() => {
+          if (current !== generation) return;
+          // Resize only when necessary. A canvas size assignment erases its pixels.
+          if (surface.width !== image.naturalWidth)
+            surface.width = image.naturalWidth;
+          if (surface.height !== image.naturalHeight)
+            surface.height = image.naturalHeight;
+          paint.drawImage(image, 0, 0);
+          if (paintedSource !== source || signal.className !== "connected") {
+            paintedSource = source;
+            surface.setAttribute("aria-label", "Live preview of " + source);
+            surface.hidden = false;
+            view.classList.add("has-frame");
+            signal.className = "connected";
+            signal.textContent = "Live · " + source;
+          }
+          void next();
+        });
       }
-      requestAnimationFrame(next);
+      void next();
     })
     .catch((reason) => {
       if (active) error(reason);
