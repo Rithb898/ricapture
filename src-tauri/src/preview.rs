@@ -46,6 +46,8 @@ impl Target {
         let fit = |n: i32| ((n as f64 * scale).round() as i32).max(1);
         (fit(w), fit(h))
     }
+    // Keep the pipe at native size up to 1080p. On this Intel laptop CPU
+    // downscaling cost more than passing the full frame to the GPU.
     fn command(&self, quality: Quality) -> Command {
         let (w, h) = self.dimensions(Quality::High);
         let (_, _, fps) = quality.profile();
@@ -99,6 +101,37 @@ struct Session {
     painted: u64,
     source_revision: u64,
 }
+impl Session {
+    fn select(&mut self, source: Option<(String, String)>) -> u64 {
+        self.id += 1;
+        self.painted = 0;
+        self.error.clear();
+        self.latest = None;
+        // A quality switch keeps the last texture on screen. Changing the
+        // captured pixels invalidates it, even if no new frame arrives.
+        if self.source != source {
+            self.source_revision += 1;
+            self.spare = vec![];
+        }
+        self.source = source;
+        self.id
+    }
+
+    fn publish(&mut self, frame: Frame) -> Option<Vec<u8>> {
+        if frame.id != self.id || self.source.is_none() {
+            return None;
+        }
+        // At most one complete frame waits for GTK. Reuse the displaced
+        // buffer immediately when capture is faster than rendering.
+        Some(
+            self.latest
+                .replace(frame)
+                .map(|old| old.pixels)
+                .unwrap_or_else(|| std::mem::take(&mut self.spare)),
+        )
+    }
+}
+
 #[derive(Default)]
 pub struct Preview {
     session: Mutex<Session>,
@@ -114,11 +147,8 @@ impl Preview {
         }
     }
     pub fn cancel(&self) {
-        let mut s = self.session.lock().unwrap();
-        s.id += 1;
-        s.source = None;
-        s.latest = None;
-        s.spare = vec![];
+        self.session.lock().unwrap().select(None);
+        self.notify();
     }
     fn valid(&self, id: u64) -> bool {
         let s = self.session.lock().unwrap();
@@ -143,19 +173,8 @@ pub fn preview_set(
     region: String,
     quality: Quality,
 ) -> Result<u64> {
-    let mut session = state.session.lock().unwrap();
-    session.id += 1;
-    session.painted = 0;
-    session.error.clear();
-    let id = session.id;
     let source = (!screen.is_empty()).then(|| (screen.clone(), region.clone()));
-    session.latest = None;
-    if session.source != source {
-        session.source_revision += 1;
-        session.spare = vec![];
-    }
-    session.source = source;
-    drop(session);
+    let id = state.session.lock().unwrap().select(source);
     state.notify();
     if screen.is_empty() {
         return Ok(id);
@@ -238,22 +257,16 @@ fn stream(target: &Target, quality: Quality, preview: &Preview, id: u64) -> Resu
             }
             filled += n;
             if filled == pixels.len() {
-                let mut s = preview.session.lock().unwrap();
-                if s.id != id {
-                    break;
-                }
                 let frame = Frame {
                     pixels,
                     size,
                     id,
                     output,
                 };
-                pixels = s
-                    .latest
-                    .replace(frame)
-                    .map(|old| old.pixels)
-                    .unwrap_or_else(|| std::mem::take(&mut s.spare));
-                drop(s);
+                let Some(recycled) = preview.session.lock().unwrap().publish(frame) else {
+                    break;
+                };
+                pixels = recycled;
                 preview.notify();
                 pixels.resize((size.0 * size.1 * 4) as usize, 0);
                 filled = 0;
@@ -371,10 +384,8 @@ pub fn install(window: tauri::WebviewWindow, state: Arc<Preview>) -> tauri::Resu
             revision = s.source_revision;
             let (id, b, active, new) = (s.id, s.bounds, s.source.is_some(), s.latest.is_some());
             drop(s);
-            if switched || !active || b.width <= 0 || b.height <= 0 {
-                if area.is_visible() {
-                    area.hide()
-                }
+            if (switched || !active || b.width <= 0 || b.height <= 0) && area.is_visible() {
+                area.hide();
             }
             if active && new && b.width > 0 && b.height > 0 {
                 if b != previous {
@@ -395,4 +406,99 @@ pub fn install(window: tauri::WebviewWindow, state: Arc<Preview>) -> tauri::Resu
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn screen() -> Screen {
+        Screen {
+            name: "TEST-1".into(),
+            width: 1920,
+            height: 1080,
+            x: -1920,
+            y: 0,
+            scale: 1.,
+            transform: 0,
+        }
+    }
+    #[test]
+    fn quality_caps_preserve_aspect_and_small_regions() {
+        let full = Target::new(&screen(), "").unwrap();
+        let crop = Target::new(&screen(), "-1800,50 801x601").unwrap();
+        for (q, w, h, fps) in [
+            (Quality::High, 1920, 1080, 30),
+            (Quality::Balanced, 1280, 720, 30),
+            (Quality::Economy, 960, 540, 15),
+        ] {
+            assert_eq!(full.dimensions(q), (w, h));
+            let cmd = crop.command(q);
+            let args = cmd
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(args.windows(2).any(|a| a == ["-o", "TEST-1"]));
+            assert!(args.windows(2).any(|a| a == ["-g", "-1800,50 800x600"]));
+            assert!(args
+                .iter()
+                .any(|a| a.starts_with(&format!("fps={fps},scale=800:600"))));
+            assert!(args.contains(&"bgr0"));
+            assert!(!args
+                .iter()
+                .any(|a| a.starts_with("-a") || a.contains("audio")));
+        }
+        assert_eq!(crop.dimensions(Quality::High), (800, 600));
+        assert_eq!(crop.dimensions(Quality::Economy), (720, 540));
+        let portrait = Target::new(&screen(), "-1920,0 540x1080").unwrap();
+        assert_eq!(portrait.dimensions(Quality::Balanced), (360, 720));
+        let ultrawide = Target::new(
+            &Screen {
+                width: 3840,
+                ..screen()
+            },
+            "",
+        )
+        .unwrap();
+        assert_eq!(ultrawide.dimensions(Quality::High), (1920, 540));
+    }
+    fn test_frame(id: u64, value: u8) -> Frame {
+        Frame {
+            id,
+            size: (1, 1),
+            output: (1, 1),
+            pixels: vec![value; 4],
+        }
+    }
+    #[test]
+    fn newest_frame_replaces_pending_and_old_workers_are_rejected() {
+        let mut s = Session::default();
+        let source = Some(("TEST-1".to_string(), String::new()));
+        let first = s.select(source.clone());
+        let revision = s.source_revision;
+        assert!(s.publish(test_frame(first, 1)).unwrap().is_empty());
+        assert_eq!(s.publish(test_frame(first, 2)).unwrap(), [1; 4]);
+        assert_eq!(s.latest.as_ref().unwrap().pixels, [2; 4]);
+        let second = s.select(source);
+        assert!(s.latest.is_none());
+        assert_eq!(revision, s.source_revision);
+        assert!(s.publish(test_frame(first, 3)).is_none());
+        assert!(s.publish(test_frame(second, 4)).is_some());
+        s.select(Some(("TEST-1".into(), "0,0 100x100".into())));
+        assert_ne!(revision, s.source_revision);
+        assert!(s.latest.is_none());
+        let off = s.select(None);
+        assert!(s.publish(test_frame(off, 5)).is_none());
+    }
+    #[test]
+    fn render_wakeups_coalesce() {
+        let state = Preview::default();
+        let (tx, rx) = async_channel::bounded(1);
+        state.wake.set(tx).unwrap();
+        for _ in 0..1000 {
+            state.notify()
+        }
+        assert_eq!(rx.len(), 1);
+        state.cancel();
+        assert!(!state.valid(0));
+    }
 }
