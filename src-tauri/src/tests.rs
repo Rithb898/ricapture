@@ -131,10 +131,12 @@ fn synthetic_media() {
                 .stdout;
             for freq in [440., 880.] {
                 let power: f32 = data
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .enumerate()
                     .map(|(i, b)| {
-                        f32::from_le_bytes(b.try_into().unwrap())
+                        f32::from_le_bytes(*b)
                             * (std::f32::consts::TAU * freq * i as f32 / 8000.).sin()
                     })
                     .sum();
