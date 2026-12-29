@@ -59,7 +59,7 @@ fn synthetic_media() {
             "-c:v",
             "h264_vaapi",
             "-qp",
-            &qp[3..],
+            &qp,
             "video.mkv",
         ]));
         if n > 0 {

@@ -119,7 +119,7 @@ fn profile(p: &str, w: i32, h: i32) -> Result<(String, String, String)> {
     let even = |n: i32| ((n as f64 * k).round() as i32 & !1).max(16);
     Ok((
         fps.to_string(),
-        format!("qp={qp}"),
+        qp.to_string(),
         format!(
             "hwupload,scale_vaapi=w={}:h={}:format=nv12:out_range=full",
             even(w),
@@ -203,6 +203,9 @@ fn tie_to_worker(c: &mut Command) {
     }
 }
 fn launch(c: &mut Command, log: &Path) -> Result<Child> {
+    launch_io(c, log, Stdio::null(), Stdio::null())
+}
+fn launch_io(c: &mut Command, log: &Path, input: Stdio, output: Stdio) -> Result<Child> {
     use std::os::unix::process::CommandExt;
     let file = fs::OpenOptions::new()
         .create(true)
@@ -211,8 +214,8 @@ fn launch(c: &mut Command, log: &Path) -> Result<Child> {
         .map_err(err)?;
     tie_to_worker(c);
     c.process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdin(input)
+        .stdout(output)
         .stderr(file)
         .spawn()
         .map_err(|e| format!("{}: {e}", c.get_program().to_string_lossy()))
@@ -225,6 +228,9 @@ fn finish(children: &mut [Child]) -> bool {
             }
         }
     }
+    reap(children)
+}
+fn reap(children: &mut [Child]) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut ok = true;
     for c in children {
@@ -313,27 +319,60 @@ fn record(p: Settings, rx: mpsc::Receiver<()>, shared: &Shared) -> Result<String
         "-r",
         &fps,
         "-c",
-        "h264_vaapi",
-        "-d",
-        "/dev/dri/renderD128",
-        "--no-dmabuf",
-        "-F",
-        &filter,
-        "-p",
-        &qp,
-        "-b",
-        "0",
+        "rawvideo",
+        "-x",
+        "bgr0",
+        "-m",
+        "nut",
+        "-y",
+        "-f",
+        "/dev/stdout",
     ]);
     if !region.is_empty() {
         video.args(["-g", &region]);
     }
-    video.arg("-f").arg(dir.join("video.mkv"));
-    let mut children = vec![launch(&mut video, &log)?];
+    // This wf-recorder build cannot initialize hwupload. Pipe timestamped
+    // frames directly to FFmpeg so it owns the VA-API device and encoder.
+    let mut source = launch_io(&mut video, &log, Stdio::null(), Stdio::piped())?;
+    let pipe = source.stdout.take().unwrap();
+    let mut encoder = Command::new("ffmpeg");
+    encoder
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-vaapi_device",
+            "/dev/dri/renderD128",
+            "-f",
+            "nut",
+            "-i",
+            "pipe:0",
+            "-vf",
+            &filter,
+            "-r",
+            &fps,
+            "-c:v",
+            "h264_vaapi",
+            "-qp",
+            &qp,
+            "-bf",
+            "0",
+        ])
+        .arg(dir.join("video.mkv"));
+    let mut children = vec![source];
+    let mut encoder = match launch_io(&mut encoder, &log, pipe.into(), Stdio::null()) {
+        Ok(c) => c,
+        Err(e) => {
+            finish(&mut children);
+            return Err(e);
+        }
+    };
     if n > 0 {
         match launch(audio.arg(dir.join("audio.m4a")), &log) {
             Ok(c) => children.push(c),
             Err(e) => {
                 finish(&mut children);
+                reap(std::slice::from_mut(&mut encoder));
                 return Err(e);
             }
         }
@@ -344,9 +383,10 @@ fn record(p: Settings, rx: mpsc::Receiver<()>, shared: &Shared) -> Result<String
         s.message = "Recording".into();
     }
     let failed = loop {
-        if children
-            .iter_mut()
-            .any(|c| !matches!(c.try_wait(), Ok(None)))
+        if !matches!(encoder.try_wait(), Ok(None))
+            || children
+                .iter_mut()
+                .any(|c| !matches!(c.try_wait(), Ok(None)))
         {
             break true;
         }
@@ -358,7 +398,9 @@ fn record(p: Settings, rx: mpsc::Receiver<()>, shared: &Shared) -> Result<String
         }
     };
     shared.lock().unwrap().message = "Saving…".into();
-    if !finish(&mut children) || failed {
+    let stopped = finish(&mut children);
+    // Let FFmpeg drain the pipe and write its trailer on EOF.
+    if !reap(std::slice::from_mut(&mut encoder)) || !stopped || failed {
         return Err(format!("Recorder stopped. See {id}.work/record.log"));
     }
     mux(&dir, n > 0).map_err(|e| format!("{e} · {id}.work"))?;
