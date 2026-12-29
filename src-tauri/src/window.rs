@@ -29,9 +29,15 @@ type Handle = handle::ExtForeignToplevelHandleV1;
 type List = list::ExtForeignToplevelListV1;
 type Capture = session::ExtImageCopyCaptureSessionV1;
 type Frame = frame::ExtImageCopyCaptureFrameV1;
+#[derive(Default, Serialize)]
+pub struct WindowInfo {
+    name: String,
+    description: String,
+    app: String,
+}
 #[derive(Default)]
 struct Client {
-    windows: Vec<(Handle, Source)>,
+    windows: Vec<(Handle, WindowInfo)>,
     selected: Option<Handle>,
     source: Option<source::ExtForeignToplevelImageCaptureSourceManagerV1>,
     manager: Option<manager::ExtImageCopyCaptureManagerV1>,
@@ -79,13 +85,7 @@ impl Dispatch<List, ()> for Client {
         _: &QueueHandle<Self>,
     ) {
         if let list::Event::Toplevel { toplevel } = e {
-            s.windows.push((
-                toplevel,
-                Source {
-                    name: String::new(),
-                    description: String::new(),
-                },
-            ))
+            s.windows.push((toplevel, WindowInfo::default()))
         }
     }
 }
@@ -102,9 +102,7 @@ impl Dispatch<Handle, ()> for Client {
             match e {
                 handle::Event::Identifier { identifier } => item.name = identifier,
                 handle::Event::Title { title } => item.description = title,
-                handle::Event::AppId { app_id } if item.description.is_empty() => {
-                    item.description = app_id
-                }
+                handle::Event::AppId { app_id } => item.app = app_id,
                 handle::Event::Closed => {
                     if s.selected.as_ref() == Some(h) {
                         s.failed = true;
@@ -180,7 +178,7 @@ fn connect() -> Result<(Client, Connection, wayland_client::EventQueue<Client>)>
     Ok((s, c, q))
 }
 #[tauri::command]
-pub async fn windows() -> Result<Vec<Source>> {
+pub async fn windows() -> Result<Vec<WindowInfo>> {
     Ok(connect()?
         .0
         .windows
