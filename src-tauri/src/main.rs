@@ -1,5 +1,5 @@
 mod preview;
-use preview::{preview_error, preview_set, Preview};
+use preview::{preview_bounds, preview_set, preview_status, Preview};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -471,15 +471,12 @@ fn main() {
     tauri::Builder::default()
         .manage(Shared::default())
         .manage(std::sync::Arc::<Preview>::default())
-        .register_asynchronous_uri_scheme_protocol("preview", |ctx, req, responder| {
-            preview::respond(
-                ctx.app_handle()
-                    .state::<std::sync::Arc<Preview>>()
-                    .inner()
-                    .clone(),
-                req.uri().path(),
-                responder,
-            );
+        .setup(|app| {
+            preview::install(
+                app.get_webview_window("main").unwrap(),
+                app.state::<std::sync::Arc<Preview>>().inner().clone(),
+            )?;
+            Ok(())
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -493,7 +490,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             preview_set,
-            preview_error,
+            preview_status,
+            preview_bounds,
             devices,
             select_region,
             start,

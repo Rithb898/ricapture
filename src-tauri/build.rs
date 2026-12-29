@@ -1,3 +1,8 @@
 fn main() {
+    println!("cargo:rerun-if-changed=src/render.c");
+    cc::Build::new()
+        .file("src/render.c")
+        .compile("preview_render");
+    println!("cargo:rustc-link-lib=epoxy");
     tauri_build::build()
 }

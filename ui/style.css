@@ -250,13 +250,6 @@ p {
 .has-frame #standby {
   display: none;
 }
-canvas:not([hidden]) {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
 .caption {
   justify-content: space-between;
   font-variant-numeric: tabular-nums;

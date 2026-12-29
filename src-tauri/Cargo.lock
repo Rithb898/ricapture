@@ -2246,8 +2246,10 @@ dependencies = [
 name = "ricapture"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "cc",
+ "gtk",
  "libc",
- "memchr",
  "serde",
  "serde_json",
  "tauri",
