@@ -4,7 +4,6 @@ import {
   AppWindow,
   AudioLines,
   Check,
-  ChevronDown,
   Circle,
   FolderOpen,
   Monitor,
@@ -22,7 +21,21 @@ import { Switch } from "@/components/ui/switch";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { NativeSelect } from "@/components/ui/native-select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Input } from "@/components/ui/input";
+import {
+  Command,
+  CommandInput,
+  CommandList,
+  CommandEmpty,
+  CommandGroup,
+  CommandItem,
+} from "@/components/ui/command";
+import {
+  Accordion,
+  AccordionItem,
+  AccordionTrigger,
+  AccordionContent,
+} from "@/components/ui/accordion";
+import { Badge } from "@/components/ui/badge";
 import { Preview, invoke } from "./preview";
 import "./style.css";
 
@@ -83,66 +96,75 @@ function WindowPicker({
   items,
   selected,
   choose,
+  locked,
 }: {
   items: Win[];
   selected: string;
-  choose: (v: string) => void;
+  choose: (id: string) => void;
+  locked: boolean;
 }) {
   const [filter, setFilter] = useState("");
-  const list = items.filter((w) =>
+  const matches = items.filter((w) =>
     (w.app + " " + w.description)
       .toLowerCase()
       .includes(filter.trim().toLowerCase()),
   );
   return (
-    <div className="picker">
-      <Input
-        type="search"
+    <Command label="Available windows" shouldFilter={false} loop>
+      <CommandInput
+        disabled={locked}
         placeholder="Search apps and window titles"
         aria-label="Search windows by app or title"
         value={filter}
-        onChange={(e) => setFilter(e.target.value)}
+        onValueChange={setFilter}
       />
       <div className="countLine">
         <span>
-          {filter ? list.length + " of " : ""}
+          {filter ? matches.length + " of " : ""}
           {items.length} {items.length === 1 ? "window" : "windows"}
         </span>
-        {!!filter && (
+        {filter && (
           <Button variant="link" size="xs" onClick={() => setFilter("")}>
             Clear
           </Button>
         )}
       </div>
-      <div className="results" role="group" aria-label="Available windows">
-        {list.map((w) => (
-          <Button
-            key={w.name}
-            variant="ghost"
-            aria-pressed={selected === w.name}
-            title={w.app + " · " + w.description}
-            onClick={() => {
-              choose(w.name);
-              setFilter("");
-            }}
-          >
-            <AppWindow />
-            <span>
-              <b>{w.app || "Application"}</b>
-              <small>{w.description || "Untitled window"}</small>
-            </span>
-            {selected === w.name && <Check />}
-          </Button>
-        ))}
-        {!list.length && (
-          <small>
+      <CommandList>
+        {!matches.length && (
+          <CommandEmpty>
             {items.length
               ? "No matching windows"
               : "No windows exposed by the compositor"}
-          </small>
+          </CommandEmpty>
         )}
-      </div>
-    </div>
+        <CommandGroup>
+          {matches.map((w) => (
+            <CommandItem
+              key={w.name}
+              value={w.name}
+              disabled={locked}
+              data-current={selected === w.name}
+              title={w.app + " · " + w.description}
+              onSelect={() => {
+                if (!locked) {
+                  choose(w.name);
+                  setFilter("");
+                }
+              }}
+            >
+              <AppWindow />
+              <span className="min-w-0 flex-1">
+                <b className="block truncate">{w.app || "Application"}</b>
+                <small className="block truncate">
+                  {w.description || "Untitled window"}
+                </small>
+              </span>
+              {selected === w.name && <Check aria-label="Capture target" />}
+            </CommandItem>
+          ))}
+        </CommandGroup>
+      </CommandList>
+    </Command>
   );
 }
 function App() {
@@ -438,6 +460,7 @@ function App() {
               </ToggleGroup>
               {p.windowMode ? (
                 <WindowPicker
+                  locked={locked}
                   items={wins}
                   selected={key}
                   choose={(id) => {
@@ -526,56 +549,59 @@ function App() {
                   <option value="meeting">Meeting · 720p15</option>
                   <option value="ai">AI feedback · 900p12</option>
                 </Choice>
-                <details>
-                  <summary>
-                    Encoding{" "}
-                    <span>
-                      {p.codec === "hevc" ? "HEVC" : "H.264"} · QP{" "}
-                      {p.quality === "preset"
-                        ? (
-                            { demo: 19, meeting: 28, ai: 24 } as Record<
-                              string,
-                              number
-                            >
-                          )[p.preset]
-                        : p.quality}
-                    </span>
-                    <ChevronDown />
-                  </summary>
-                  <FieldGroup>
-                    <Choice
-                      label="Intel encoder"
-                      value={p.codec}
-                      change={(codec) => patch({ codec })}
-                    >
-                      <option value="h264">H.264 · Compatible</option>
-                      <option value="hevc">HEVC · Limited playback</option>
-                    </Choice>
-                    <Choice
-                      label="Quality"
-                      value={p.quality}
-                      change={(quality) => patch({ quality })}
-                    >
-                      <option value="preset">Use preset</option>
-                      <option value="20">Sharp · QP 20</option>
-                      <option value="24">Balanced · QP 24</option>
-                      <option value="28">Compact · QP 28</option>
-                    </Choice>
-                    {(p.mic || p.speaker) && (
-                      <Choice
-                        label="Stereo AAC"
-                        value={p.bitrate}
-                        change={(bitrate) => patch({ bitrate })}
-                      >
-                        {[96, 128, 160].map((n) => (
-                          <option key={n} value={n + "k"}>
-                            {n} kbps
-                          </option>
-                        ))}
-                      </Choice>
-                    )}
-                  </FieldGroup>
-                </details>
+                <Accordion type="single" collapsible>
+                  <AccordionItem value="encoding">
+                    <AccordionTrigger>
+                      Encoding
+                      <Badge variant="secondary">
+                        {p.codec === "hevc" ? "HEVC" : "H.264"} · QP{" "}
+                        {p.quality === "preset"
+                          ? (
+                              { demo: 19, meeting: 28, ai: 24 } as Record<
+                                string,
+                                number
+                              >
+                            )[p.preset]
+                          : p.quality}
+                      </Badge>
+                    </AccordionTrigger>
+                    <AccordionContent>
+                      <FieldGroup>
+                        <Choice
+                          label="Intel encoder"
+                          value={p.codec}
+                          change={(codec) => patch({ codec })}
+                        >
+                          <option value="h264">H.264 · Compatible</option>
+                          <option value="hevc">HEVC · Limited playback</option>
+                        </Choice>
+                        <Choice
+                          label="Quality"
+                          value={p.quality}
+                          change={(quality) => patch({ quality })}
+                        >
+                          <option value="preset">Use preset</option>
+                          <option value="20">Sharp · QP 20</option>
+                          <option value="24">Balanced · QP 24</option>
+                          <option value="28">Compact · QP 28</option>
+                        </Choice>
+                        {(p.mic || p.speaker) && (
+                          <Choice
+                            label="Stereo AAC"
+                            value={p.bitrate}
+                            change={(bitrate) => patch({ bitrate })}
+                          >
+                            {[96, 128, 160].map((n) => (
+                              <option key={n} value={n + "k"}>
+                                {n} kbps
+                              </option>
+                            ))}
+                          </Choice>
+                        )}
+                      </FieldGroup>
+                    </AccordionContent>
+                  </AccordionItem>
+                </Accordion>
               </FieldGroup>
             </section>
           </fieldset>

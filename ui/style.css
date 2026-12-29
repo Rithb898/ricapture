@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @custom-variant dark (&:is(.dark *));
 @theme {
+  --color-popover: #14171d;
+  --color-popover-foreground: #f5f6f8;
   --color-background: #101216;
   --color-foreground: #f5f6f8;
   --color-primary: #ff886b;
@@ -44,8 +46,7 @@ h2,
 .tools,
 .caption,
 .actions,
-.mix,
-summary {
+.mix {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -172,7 +173,6 @@ aside {
 .caption,
 .standby span,
 small,
-summary span,
 footer p {
   color: var(--color-muted-foreground);
   font-size: 0.85rem;
@@ -193,6 +193,7 @@ aside {
   background: var(--panel);
 }
 fieldset {
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   flex: 1;
@@ -216,7 +217,7 @@ h2 > svg {
   color: var(--color-muted-foreground);
 }
 h2 button,
-summary span {
+[data-slot="accordion-trigger"] [data-slot="badge"] {
   margin-left: auto;
 }
 [data-slot="toggle-group"] {
@@ -242,8 +243,7 @@ summary span {
 [data-slot="field-group"] {
   gap: 12px;
 }
-[data-slot="field-label"],
-summary {
+[data-slot="field-label"] {
   font-size: 0.89rem;
   color: #c5cbd5;
   font-weight: 450;
@@ -262,54 +262,28 @@ select {
   cursor: pointer;
   text-overflow: ellipsis;
 }
-summary {
-  cursor: pointer;
-  list-style: none;
-  min-height: 32px;
-}
-summary::-webkit-details-marker {
-  display: none;
-}
-summary svg {
-  width: 16px;
-}
-details[open] summary svg {
-  transform: rotate(180deg);
-}
-details[open] summary {
-  margin-bottom: 10px;
-}
-.picker {
-  display: grid;
+[data-slot="accordion-trigger"] {
+  align-items: center;
   gap: 8px;
+  padding: 6px 0;
 }
-.results {
-  max-height: clamp(116px, 18vh, 215px);
-  overflow: auto;
-  min-width: 0;
-}
-.results button {
-  width: 100%;
-  justify-content: start;
+[data-slot="command"] {
   height: auto;
-  padding: 8px 10px;
-  gap: 10px;
-  text-align: left;
+  border: var(--line);
 }
-.results button span {
-  min-width: 0;
-  flex: 1;
+[data-slot="command-input-wrapper"] {
+  border-color: var(--color-border);
 }
-.results b,
-.results small {
-  display: block;
-  text-overflow: ellipsis;
-  overflow: hidden;
+[data-slot="command-input-wrapper"]:focus-within {
+  box-shadow: inset 0 -2px var(--color-ring);
 }
-.results b {
-  font-weight: 550;
+[data-slot="command-list"] {
+  max-height: clamp(130px, 24vh, 310px);
 }
-.results button[aria-pressed="true"],
+[data-slot="command-item"] {
+  cursor: pointer;
+}
+[data-slot="command-item"][data-current="true"],
 .mix button[aria-pressed="true"] {
   background: #402d2a;
   color: #ffab96;
@@ -338,7 +312,6 @@ button:enabled {
   cursor: pointer;
 }
 button:focus-visible,
-summary:focus-visible,
 select:focus-visible {
   outline: 2px solid var(--color-ring);
   outline-offset: 1px;
@@ -467,6 +440,7 @@ select:focus-visible {
   }
 }
 .countLine {
+  padding: 4px 12px 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -476,9 +450,6 @@ select:focus-visible {
 }
 .countLine button {
   height: 20px;
-}
-.results {
-  max-height: clamp(130px, 24vh, 310px);
 }
 .standby {
   background: radial-gradient(
