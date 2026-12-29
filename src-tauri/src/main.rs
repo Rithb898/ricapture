@@ -245,6 +245,9 @@ fn reap(children: &mut [Child]) -> bool {
     }
     ok
 }
+fn audio_input(c: &mut Command, format: &str, name: &str) {
+    c.args(["-f", format, "-i", name]);
+}
 fn mix(c: &mut Command, n: usize) {
     if n == 2 {
         c.args(["-filter_complex","[0:a]aresample=async=1000[a];[1:a]aresample=async=1000[b];[a][b]amix=inputs=2:duration=longest"]);
@@ -302,7 +305,7 @@ fn record(p: Settings, rx: mpsc::Receiver<()>, shared: &Shared) -> Result<String
         if name.ends_with(".monitor") != monitor || !d.sources.iter().any(|s| s.name == *name) {
             return Err("Audio device unavailable. Refresh devices.".into());
         }
-        audio.args(["-thread_queue_size", "512", "-f", "pulse", "-i", name]);
+        audio_input(&mut audio, "pulse", name);
         n += 1;
     }
     mix(&mut audio, n);

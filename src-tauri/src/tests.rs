@@ -66,12 +66,11 @@ fn synthetic_media() {
             let mut c = Command::new("ffmpeg");
             c.args(["-v", "error"]);
             for freq in [440, 880].iter().take(n) {
-                c.args([
-                    "-f",
+                audio_input(
+                    &mut c,
                     "lavfi",
-                    "-i",
                     &format!("sine=frequency={freq}:duration=1"),
-                ]);
+                );
             }
             mix(&mut c, n);
             run(c.arg("audio.m4a"));
@@ -176,4 +175,25 @@ fn worker_exit_interrupts_child() {
             .join()
             .unwrap();
     assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGINT));
+}
+
+#[test]
+fn pulse_inputs_use_only_demuxer_options() {
+    let mut cmd = Command::new("ffmpeg");
+    for name in ["test.monitor", "test_mic"] {
+        audio_input(&mut cmd, "pulse", name);
+    }
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        [
+            "-f",
+            "pulse",
+            "-i",
+            "test.monitor",
+            "-f",
+            "pulse",
+            "-i",
+            "test_mic"
+        ]
+    );
 }
