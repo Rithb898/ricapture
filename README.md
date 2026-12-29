@@ -1,12 +1,12 @@
 # RiCapture
 
-A local desktop recorder for Hyprland and Intel graphics. A small Tauri 2 window controls native processes from Rust. Video stays out of the TypeScript UI. The app has no upload feature.
+A local desktop recorder for Hyprland and Intel graphics. A Tauri 2 window hosts a React 19 and TypeScript interface built with Vite, Tailwind CSS and shadcn/ui. Rust controls native capture and rendering. Video stays out of React. The app has no upload feature.
 
 ## Build and launch
 
 Use a Hyprland session with these dependencies available.
 
-- Rust and Cargo, Node.js and pnpm, a C toolchain, pkg-config, GTK 3, libepoxy, GBM, EGL, desktop OpenGL 3.2, WebKitGTK 4.1 and the Tauri 2 Linux development dependencies
+- Rust and Cargo, Node.js 22.12+ and pnpm, a C toolchain, pkg-config, GTK 3, libepoxy, GBM, EGL, desktop OpenGL 3.2, WebKitGTK 4.1 and the Tauri 2 Linux development dependencies
 - wf-recorder 0.6.0 with Wayland screencopy, rawvideo and NUT output, hyprctl, slurp, GNU date and xdg-open on PATH
 - Intel iHD VA-API with H.264 encoding and optionally HEVC encoding on the first render node (`/dev/dri/renderD128`)
 - PipeWire with PulseAudio compatibility, pactl with JSON support, parec, FFmpeg with AAC and VA-API, and ffprobe
@@ -20,13 +20,15 @@ pnpm start
 
 ## Record
 
-1. Choose **Full display**, **Region** or **Window**. For a region, select a display first, then drag inside it. Escape cancels. Window mode requires an explicit application selection after launch.
+1. Choose **Full display**, **Region** or **Window**. For a region, select a display first, then drag inside it. Escape cancels. In Window mode, search by app ID or title and choose a result. The list refreshes roughly every two seconds while the picker is visible and idle. Closing the selected window clears the choice. Each launch requires a fresh selection.
 2. Turn on **Record system audio** for the default output or pick a specific output. The default resolves at recording start. Select a named microphone independently or leave it Off. Both inputs start off on a fresh install. Refresh reloads device choices.
-3. Choose a preset, Intel encoder, quality and audio bitrate. Scroll the settings panel in small tiles. **Start recording** begins a three-second countdown. Move RiCapture outside the capture area for display or region recordings.
+3. Choose a preset and expand **Encoding** for the Intel encoder, quality and audio bitrate. Scroll the settings panel in small tiles. **Start recording** begins a three-second countdown. Move RiCapture outside the capture area for display or region recordings.
 4. **Mute system** and **Mute mic** silence only the respective recorded track. The devices stay open while muted. **Pause** closes the current segment and releases recording inputs. **Resume** keeps the mute choices. The timer excludes paused time. An enabled preview remains live while paused.
-5. **Stop and save** works while recording or paused. Wait for the filename. Closing is blocked through finalization. **Open folder** opens `~/Videos/RiCapture`.
+5. **Stop and save** works while recording or paused. Wait for the filename. Closing is blocked through finalization. **Recordings** opens `~/Videos/RiCapture`.
 
 **Window privacy.** RiCapture uses the compositor's stable foreign toplevel identifier with `ext_foreign_toplevel_list_v1`, `ext_foreign_toplevel_image_capture_source_manager_v1` and `ext_image_copy_capture_manager_v1`. The helper never binds a display output. It cannot fall back to desktop pixels. Window titles and identifiers are excluded from saved preferences. Check preview to distinguish similar titles. A separate dialog, menu or cursor might be absent. System audio includes every app on the selected output.
+
+Only windows advertised by the compositor with a stable capture identifier appear. An app can expose several windows, and a document title may differ from the app ID. If a window is missing, clear the search, open or restore the app’s main window and use the refresh button. Panels, menus and some transient surfaces may be unavailable. The picker never substitutes a display crop.
 
 Keep the selected window mapped and at the same size. Closing or resizing can end capture and trigger recovery. A hidden or minimized window may freeze until the compositor repaints. Unsupported formats or missing protocols produce an error. Window capture needs a compatible 32-bit RGB shared memory format, dimensions of 16–8192 pixels per side and at most 16 megapixels.
 
@@ -44,7 +46,7 @@ Smaller regions retain their native size. Crops round down to even dimensions. F
 
 ## Live preview
 
-Choose **Show preview** before or during a recording. The image follows the selected display, crop or window and fits inside the preview without stretching. The preview panel shows the selected display and dimensions while idle. The recording timer stays in the header and the settings scroll separately in small tiles. Use **Hide preview** to stop it independently of recording. Preview starts off each launch. The quality choice persists. High Quality is the default and replaces the former Smooth preference.
+Choose **Preview** before or during a recording. The image follows the selected display, crop or window and fits inside the preview without stretching. The preview panel shows the selected display and dimensions while idle. The recording timer stays in the header and the settings scroll separately in small tiles. Use **Hide** to stop it independently of recording. Preview starts off each launch. The quality choice persists. High Quality is the default and replaces the former Smooth preference.
 
 | Quality | Maximum image | Target fps |
 | --- | --- | ---: |
